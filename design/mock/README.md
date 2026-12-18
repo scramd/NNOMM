@@ -13,6 +13,6 @@ The typeface is Archivo, under the SIL Open Font License (`Archivo-OFL.txt`).
 
 Use these addresses after opening the mock. The sizes are sample data. The draft uses one installed copy per mod and excludes missing files.
 
-- `#page=library&overlay=storage` opens the storage breakdown. Choose a mod to inspect it.
+- `#page=library&overlay=storage` opens a treemap. Each rectangle shows a mod's share of the displayed bytes. Choose a mod for details, or open the grey group to compare smaller mods. Back returns to the previous level.
 - `#page=library&panel=mod:harrier-kai&tab=needs` shows the aircraft's dependency. Expand to see other aircraft that use Blueprinter. Choose a mod to follow its links. Back retraces your steps.
 - `#page=library&panel=mod:spectator&tab=needs` shows a conflict. The Needs count includes only required mods.

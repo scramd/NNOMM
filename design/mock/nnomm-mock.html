@@ -439,43 +439,51 @@ html.standalone body { margin: 0; padding: 14px 16px; }
 @media (prefers-reduced-motion: reduce) { .nn *, .nn *::after { animation: none !important; transition: none !important; } }
 
 /* Library storage and mod links */
-.space-summary, .space-item, .dep-root, .branch, .branch > button:first-child {
+.space-summary, .dep-root, .branch, .branch > button:first-child {
   display:flex; align-items:center; gap:9px; text-align:left; min-width:0;
 }
 .space-summary { margin:0 18px 10px; padding:7px 10px; border-radius:var(--r); background:var(--raise); color:var(--text-2); }
-.space-summary b, .space-item b { font-weight:550; color:var(--text); }
-.space-bar { display:flex; flex:1; height:7px; overflow:hidden; border-radius:3px; gap:2px; }
-.storage-summary { padding:12px 18px 4px; }
-.storage-summary .space-bar { margin:10px 0; height:12px; }
-.space-item { width:100%; padding:7px 5px; border-bottom:1px solid var(--line); }
-.space-item i { width:8px; height:8px; border-radius:2px; }
-.space-summary:hover, .space-item:hover, .branch:has(> button:first-child:hover) { background:var(--raise-2); color:var(--text); }
+.space-summary b { font-weight:550; color:var(--text); }
+
+.storage-map { position:relative; flex:none; aspect-ratio:640/380; }
+.tile-space { position:absolute; border:2px solid var(--raise); border-radius:7px; container-type:size; overflow:hidden; }
+.tile-space > span { display:flex; flex-direction:column; gap:5px; align-items:flex-start; justify-content:flex-start; height:100%; padding:12px; text-align:left; background:color-mix(in srgb,var(--tint) 32%,var(--bg)); box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--tint) 55%,var(--bg)); border-radius:5px; color:var(--text); }
+.tile-space:hover > span, .tile-space:focus-visible > span { background:color-mix(in srgb,var(--tint) 48%,var(--bg)); box-shadow:inset 0 0 0 2px var(--tint); }
+.tile-space b { overflow-wrap:anywhere; font-size:clamp(13px,7cqw,20px); line-height:1.15; }
+.tile-space small { font-size:13px; font-variant-numeric:tabular-nums; }
+@container (height < 106px) or (width < 85px) {
+  .tile-space > span { padding:7px; gap:3px; justify-content:center; }
+  .tile-space > span > :first-child { display:none; }
+  .tile-space b { font-size:13px; }
+}
+@container (height < 56px) or (width < 60px) {
+  .tile-space b { max-width:100%; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+  .tile-space small { font-size:11px; }
+}
+.space-summary:hover, .branch:has(> button:first-child:hover) { background:var(--raise-2); color:var(--text); }
 .dep-root, .branch { border:1px solid var(--line-2); border-radius:var(--r); color:var(--text); background:var(--bg); }
 .dep-root { padding:9px; background:var(--raise-2); }
-.limb { padding:15px 0 0 19px; margin-left:19px; border-left:1px solid var(--text-3); position:relative; }
-.limb h3 { font-size:12px; font-weight:550; margin:0 0 7px; color:var(--text-2); }
+.limb { padding-left:20px; margin-left:19px; position:relative; }
+.limb h3 { position:relative; padding:15px 0 1px; font-size:12px; font-weight:550; margin:0; color:var(--text-2); }
 .branch { position:relative; margin-top:6px; padding-right:6px; }
 .branch > button:first-child { flex:1; padding:8px; }
 .branch small { font-size:12px; white-space:nowrap; }
 .branch .live { color:var(--on); }
-.branch::before { content:""; position:absolute; width:19px; left:-20px; top:50%; border-top:1px solid var(--text-3); }
-.limb:last-child > .branch:last-of-type::after { content:""; position:absolute; left:-21px; top:calc(50% + 1px); bottom:-1px; width:2px; background:var(--bg); }
-.dlg .limb:last-child > .branch:last-of-type::after { background:var(--raise); }
+
+/* Draw a stem only as far as the last elbow. Never cover lines with a background patch. */
+.limb > h3::before, .branch::before, .limb:not(:last-child) > .nested::before,
+.nested:has(+ .branch)::before {
+  content:""; position:absolute; left:-20px; top:0; bottom:0; border-left:1px solid var(--text-3);
+}
+.branch::before { left:-21px; top:-7px; bottom:-1px; }
+.branch::after { content:""; position:absolute; left:-21px; width:20px; top:50%; border-top:1px solid var(--text-3); }
+.limb:last-child > .branch:not(:has(~ .branch))::before { bottom:50%; }
+.nested { margin-left:19px; }
+.limb:not(:last-child) > .nested::before, .nested:has(+ .branch)::before { left:-39px; }
 .incompatible > h3, .incompatible > .branch .live { color:var(--warn); }
-.incompatible > .branch, .incompatible > .branch::before { border-color:var(--warn); }
-.incompatible p { margin:8px 0 0; font-size:12px; }
+.incompatible > .branch, .incompatible > .branch::after { border-color:var(--warn); }
 
-.nested { margin:0 0 8px 19px; }
-.nested .branch { border-color:var(--line-2); }
-.nested h3 { color:var(--text-2); }
-
-/* Stop the parent line at its final child, even when that child has more links. */
-.limb:last-child > .branch:has(+ .nested:last-child)::after {
-  content:""; position:absolute; left:-21px; top:calc(50% + 1px); bottom:-1px; width:2px; background:var(--raise);
-}
-.limb:last-child > .nested:last-child::before {
-  content:""; position:absolute; left:-40px; top:0; bottom:0; width:2px; background:var(--raise);
-}
+.space-bar { display:flex; flex:1; height:7px; overflow:hidden; border-radius:3px; gap:2px; }
 
 </style></head><body>
 <div class="stage">
@@ -1083,20 +1091,52 @@ function storageData() {
   const mods = installedIds().filter(id => INST[id].problem !== 'missing')
     .map(id => MOD[id]).sort((a,b) => b.size - a.size);
   const total = mods.reduce((n,x) => n + x.size, 0);
-  const colors = ['var(--on)', '#689eb5', '#c2965a', '#a28bc0'];
-  const color = i => colors[i] || 'var(--text-3)';
-  const parts = mods.slice(0, colors.length).map(x => x.size);
-  parts.push(total - parts.reduce((n,k) => n + k, 0));
-  const bar = `<span class="space-bar" aria-hidden="true">${parts.map((k,i) => k ? `<i style="flex:${k};background:${color(i)}"></i>` : '').join('')}</span>`;
-  return { mods, total, color, bar };
+  return { mods, total };
+}
+
+// Bisect along the long axis, keeping the two sums as close as possible.
+function storageTiles(items, w = 640, h = 380, left = 0, top = 0) {
+  if (!items.length) return '';
+  const sum = items.reduce((a,m) => a + m.size, 0);
+  if (items.length === 1) {
+    const m = items[0], title = esc(m.name) + ', ' + size(sum);
+    return `<button class="tile-space" id="space-${m.id || 'more'}" data-act="${m.id ? 'inspectMod' : 'smaller'}" data-id="${m.id || ''}"
+      title="${title}" aria-label="${title}" style="left:${left/6.4}%;top:${top/3.8}%;width:${w/6.4}%;height:${h/3.8}%;--tint:${m.tint}">
+      <span>${m.id ? icon(m, 's') : I('chevr')}<b>${esc(m.name)}</b><small>${size(sum)}</small></span></button>`;
+  }
+  let n = 1, a = items[0].size;
+  while (n < items.length - 1 && Math.abs(sum/2 - a - items[n].size) < Math.abs(sum/2 - a)) a += items[n++].size;
+  const cut = Math.max(w,h) * a / sum;
+  return w >= h
+    ? storageTiles(items.slice(0,n), cut,h,left,top) + storageTiles(items.slice(n), w-cut,h,left+cut,top)
+    : storageTiles(items.slice(0,n), w,cut,left,top) + storageTiles(items.slice(n), w,h-cut,left,top+cut);
+}
+function storageGroups(group, bytes) {
+  const colors = ['#a7b865','#79afcb','#da9a62','#b69acc','#73b9a6','#ca858b'];
+  const tiles = [];
+  let remaining = bytes;
+  for (const m of group) {
+    if (tiles.length === colors.length) break;
+    if (tiles.length && (m.size < bytes * .045 || (remaining < bytes * .09 && remaining > m.size))) break;
+    tiles.push({ ...m, tint:colors[tiles.length] });
+    remaining -= m.size;
+  }
+  const count = group.length - tiles.length;
+  if (count) tiles.push({ name:plural(count,'more mod','more mods'), size:remaining, tint:'#91968e' });
+  return { tiles, count };
 }
 function vStorage() {
-  const { mods, total, color, bar } = storageData();
+  const { mods, total } = storageData();
+  const start = S.overlay.start || 0, group = mods.slice(start);
+  const bytes = group.reduce((a,m) => a + m.size, 0);
+  const { tiles, count } = storageGroups(group, bytes);
   return dlgWrap(`<div class="dlg-h row"><h2 class="grow">Library storage</h2>${closeInsight()}</div>
-    <div class="storage-summary"><div class="row"><b class="grow">${size(total)} on disk</b>${plural(mods.length, 'mod', 'mods')}</div>
-    ${bar}<p class="muted">Installed files across all profiles, counted once. Excludes missing files and unfinished downloads.</p></div>
-    <div class="dlg-b" data-scroll="storage"><div>${mods.map((x,i) => `<button class="space-item" data-act="inspectMod" data-id="${x.id}">
-      <i style="background:${color(i)}"></i>${icon(x,'s')}<span class="grow">${esc(x.name)}</span><b>${size(x.size)}</b>${I('chevr')}</button>`).join('')}</div></div>`);
+    <div class="dlg-b">
+      <div class="row">${start ? '<button class="btn sm line" data-act="larger">Back</button>' : ''}
+      <b class="grow">${size(bytes)}${start ? ' of ' + size(total) : ' on disk'}</b>${plural(group.length,'mod','mods')}</div>
+      ${tiles.length ? `<div class="storage-map" data-shown="${group.length - count}">${storageTiles(tiles)}</div>` : '<p>No installed files on disk.</p>'}
+      <p class="muted">Installed files across all profiles, counted once. Excludes missing files and unfinished downloads.</p>
+    </div>`, 'wide');
 }
 function closeInsight() {
   return `<button class="iconbtn" data-act="closeoverlay" data-autofocus aria-label="Close (Esc)">${I('x')}</button>`;
@@ -1128,7 +1168,7 @@ function dependencyTree(x, expanded) {
     <div class="dep-root">${icon(x,'s')}<b class="grow">${esc(x.name)}</b>
     ${expanded ? `<button class="btn sm line" data-act="inspectMod" data-id="${x.id}">Open details</button>` : '<button class="btn sm line" id="expand-graph" data-act="graph">Expand</button>'}</div>
     <div class="branches">${groups.map(([label,mods]) => `<div class="limb ${label === 'Conflicts with' ? 'incompatible' : ''}">
-      <h3>${label}</h3>${mods.map(o => node(o, label === 'Needs')).join('')}${label === 'Conflicts with' ? '<p class="muted">The authors say these mods cannot run together. Use one at a time.</p>' : ''}</div>`).join('')}</div></div>`;
+      <h3>${label}</h3>${mods.map(o => node(o, label === 'Needs')).join('')}</div>`).join('')}</div></div>`;
 }
 function vGraph() {
   const o = S.overlay, x = MOD[o.id || S.panel?.id] || MOD.blueprinter;
@@ -1147,7 +1187,7 @@ function vLibrary() {
     <button class="iconbtn" data-act="libmore" title="More">${I('more')}</button></div>`;
   if (!installedIds().length) return h + `<div class="empty">${I('library')}<h2>No mods yet</h2><p>Install a mod from Browse, or drop a mod file or a modpack on this window.</p><div class="row"><button class="btn strong" data-act="gobrowse">Browse the most downloaded mods</button><button class="btn" data-act="import">Import a modpack</button></div></div>`;
   const disk = storageData();
-  h += `<button class="space-summary" id="library-space" data-act="storage"><b>Library storage</b>${disk.bar}<span>${size(disk.total)} on disk</span>${I("chevr")}</button>`;
+  h += `<button class="space-summary" id="library-space" data-act="storage"><b>Library storage</b><span class="space-bar" aria-hidden="true">${storageGroups(disk.mods, disk.total).tiles.map(m => `<i style="flex:${m.size};background:${m.tint}"></i>`).join('')}</span><span>${size(disk.total)} on disk</span>${I("chevr")}</button>`;
   h += `<div class="tools">${chip('all', 'All', c.all)}${chip('on', 'On', c.on)}${chip('off', 'Off', c.off)}${chip('upd', 'Updates', c.upd)}${chip('local', 'Local files', c.local)}${chip('prob', 'Problems', c.prob)}<span class="grow"></span>
     <div class="field" style="width:200px">${I('search')}<input id="lq" data-in="lib.q" placeholder="Filter by name" value="${esc(l.q)}"></div></div>`;
   if (S.trouble && (S.trouble.phase === 'test' || S.trouble.phase === 'base')) h += `<div class="note warn">${I('split')}<span>You are looking for a broken mod. ${S.trouble.off.length} mods are off for the test. NNOMM turns them on again at the end.</span><button class="btn sm" data-act="trouble">Continue</button></div>`;
@@ -1576,6 +1616,13 @@ const ACT = {
   play() { if (S.running) return; S.running = true; toast(`Starting Nuclear Option with ${onCount()} mods`, null, null, 4000); },
   playmenu(el) { openMenu(el, [{ label: 'Play without mods', ic: 'play', fn: () => { S.running = true; toast('Starting Nuclear Option without mods. Your profile stays as it is.', null, null, 4000); } }, '-', { label: 'Open the game folder', ic: 'folder', fn: ACT.noop }, { label: 'Open the mod log', ic: 'file', fn: ACT.noop }]); },
   storage() { S.overlay = { kind: 'storage' }; },
+  smaller(el) {
+    const o = S.overlay;
+    (o.history ||= []).push(o.start || 0);
+    o.start = (o.start || 0) + Number(el.closest('.storage-map').dataset.shown);
+    S._focus = 'space-' + storageData().mods[o.start].id;
+  },
+  larger() { S.overlay.start = S.overlay.history.pop(); S._focus = 'space-more'; },
   inspectMod(el) { S.overlay = null; ACT.openmod(el); },
   graph() { S.overlay = { kind: 'graph', id: S.panel.id, history: [] }; },
   followNode(el) {

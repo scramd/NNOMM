@@ -434,40 +434,48 @@ html.standalone body { margin: 0; padding: 14px 16px; }
 @media (prefers-reduced-motion: reduce) { .nn *, .nn *::after { animation: none !important; transition: none !important; } }
 
 /* Library storage and mod links */
-.space-summary, .space-item, .dep-root, .branch, .branch > button:first-child {
+.space-summary, .dep-root, .branch, .branch > button:first-child {
   display:flex; align-items:center; gap:9px; text-align:left; min-width:0;
 }
 .space-summary { margin:0 18px 10px; padding:7px 10px; border-radius:var(--r); background:var(--raise); color:var(--text-2); }
-.space-summary b, .space-item b { font-weight:550; color:var(--text); }
-.space-bar { display:flex; flex:1; height:7px; overflow:hidden; border-radius:3px; gap:2px; }
-.storage-summary { padding:12px 18px 4px; }
-.storage-summary .space-bar { margin:10px 0; height:12px; }
-.space-item { width:100%; padding:7px 5px; border-bottom:1px solid var(--line); }
-.space-item i { width:8px; height:8px; border-radius:2px; }
-.space-summary:hover, .space-item:hover, .branch:has(> button:first-child:hover) { background:var(--raise-2); color:var(--text); }
+.space-summary b { font-weight:550; color:var(--text); }
+
+.storage-map { position:relative; flex:none; aspect-ratio:640/380; }
+.tile-space { position:absolute; border:2px solid var(--raise); border-radius:7px; container-type:size; overflow:hidden; }
+.tile-space > span { display:flex; flex-direction:column; gap:5px; align-items:flex-start; justify-content:flex-start; height:100%; padding:12px; text-align:left; background:color-mix(in srgb,var(--tint) 32%,var(--bg)); box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--tint) 55%,var(--bg)); border-radius:5px; color:var(--text); }
+.tile-space:hover > span, .tile-space:focus-visible > span { background:color-mix(in srgb,var(--tint) 48%,var(--bg)); box-shadow:inset 0 0 0 2px var(--tint); }
+.tile-space b { overflow-wrap:anywhere; font-size:clamp(13px,7cqw,20px); line-height:1.15; }
+.tile-space small { font-size:13px; font-variant-numeric:tabular-nums; }
+@container (height < 106px) or (width < 85px) {
+  .tile-space > span { padding:7px; gap:3px; justify-content:center; }
+  .tile-space > span > :first-child { display:none; }
+  .tile-space b { font-size:13px; }
+}
+@container (height < 56px) or (width < 60px) {
+  .tile-space b { max-width:100%; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+  .tile-space small { font-size:11px; }
+}
+.space-summary:hover, .branch:has(> button:first-child:hover) { background:var(--raise-2); color:var(--text); }
 .dep-root, .branch { border:1px solid var(--line-2); border-radius:var(--r); color:var(--text); background:var(--bg); }
 .dep-root { padding:9px; background:var(--raise-2); }
-.limb { padding:15px 0 0 19px; margin-left:19px; border-left:1px solid var(--text-3); position:relative; }
-.limb h3 { font-size:12px; font-weight:550; margin:0 0 7px; color:var(--text-2); }
+.limb { padding-left:20px; margin-left:19px; position:relative; }
+.limb h3 { position:relative; padding:15px 0 1px; font-size:12px; font-weight:550; margin:0; color:var(--text-2); }
 .branch { position:relative; margin-top:6px; padding-right:6px; }
 .branch > button:first-child { flex:1; padding:8px; }
 .branch small { font-size:12px; white-space:nowrap; }
 .branch .live { color:var(--on); }
-.branch::before { content:""; position:absolute; width:19px; left:-20px; top:50%; border-top:1px solid var(--text-3); }
-.limb:last-child > .branch:last-of-type::after { content:""; position:absolute; left:-21px; top:calc(50% + 1px); bottom:-1px; width:2px; background:var(--bg); }
-.dlg .limb:last-child > .branch:last-of-type::after { background:var(--raise); }
+
+/* Draw a stem only as far as the last elbow. Never cover lines with a background patch. */
+.limb > h3::before, .branch::before, .limb:not(:last-child) > .nested::before,
+.nested:has(+ .branch)::before {
+  content:""; position:absolute; left:-20px; top:0; bottom:0; border-left:1px solid var(--text-3);
+}
+.branch::before { left:-21px; top:-7px; bottom:-1px; }
+.branch::after { content:""; position:absolute; left:-21px; width:20px; top:50%; border-top:1px solid var(--text-3); }
+.limb:last-child > .branch:not(:has(~ .branch))::before { bottom:50%; }
+.nested { margin-left:19px; }
+.limb:not(:last-child) > .nested::before, .nested:has(+ .branch)::before { left:-39px; }
 .incompatible > h3, .incompatible > .branch .live { color:var(--warn); }
-.incompatible > .branch, .incompatible > .branch::before { border-color:var(--warn); }
-.incompatible p { margin:8px 0 0; font-size:12px; }
+.incompatible > .branch, .incompatible > .branch::after { border-color:var(--warn); }
 
-.nested { margin:0 0 8px 19px; }
-.nested .branch { border-color:var(--line-2); }
-.nested h3 { color:var(--text-2); }
-
-/* Stop the parent line at its final child, even when that child has more links. */
-.limb:last-child > .branch:has(+ .nested:last-child)::after {
-  content:""; position:absolute; left:-21px; top:calc(50% + 1px); bottom:-1px; width:2px; background:var(--raise);
-}
-.limb:last-child > .nested:last-child::before {
-  content:""; position:absolute; left:-40px; top:0; bottom:0; width:2px; background:var(--raise);
-}
+.space-bar { display:flex; flex:1; height:7px; overflow:hidden; border-radius:3px; gap:2px; }

@@ -117,20 +117,52 @@ function storageData() {
   const mods = installedIds().filter(id => INST[id].problem !== 'missing')
     .map(id => MOD[id]).sort((a,b) => b.size - a.size);
   const total = mods.reduce((n,x) => n + x.size, 0);
-  const colors = ['var(--on)', '#689eb5', '#c2965a', '#a28bc0'];
-  const color = i => colors[i] || 'var(--text-3)';
-  const parts = mods.slice(0, colors.length).map(x => x.size);
-  parts.push(total - parts.reduce((n,k) => n + k, 0));
-  const bar = `<span class="space-bar" aria-hidden="true">${parts.map((k,i) => k ? `<i style="flex:${k};background:${color(i)}"></i>` : '').join('')}</span>`;
-  return { mods, total, color, bar };
+  return { mods, total };
+}
+
+// Bisect along the long axis, keeping the two sums as close as possible.
+function storageTiles(items, w = 640, h = 380, left = 0, top = 0) {
+  if (!items.length) return '';
+  const sum = items.reduce((a,m) => a + m.size, 0);
+  if (items.length === 1) {
+    const m = items[0], title = esc(m.name) + ', ' + size(sum);
+    return `<button class="tile-space" id="space-${m.id || 'more'}" data-act="${m.id ? 'inspectMod' : 'smaller'}" data-id="${m.id || ''}"
+      title="${title}" aria-label="${title}" style="left:${left/6.4}%;top:${top/3.8}%;width:${w/6.4}%;height:${h/3.8}%;--tint:${m.tint}">
+      <span>${m.id ? icon(m, 's') : I('chevr')}<b>${esc(m.name)}</b><small>${size(sum)}</small></span></button>`;
+  }
+  let n = 1, a = items[0].size;
+  while (n < items.length - 1 && Math.abs(sum/2 - a - items[n].size) < Math.abs(sum/2 - a)) a += items[n++].size;
+  const cut = Math.max(w,h) * a / sum;
+  return w >= h
+    ? storageTiles(items.slice(0,n), cut,h,left,top) + storageTiles(items.slice(n), w-cut,h,left+cut,top)
+    : storageTiles(items.slice(0,n), w,cut,left,top) + storageTiles(items.slice(n), w,h-cut,left,top+cut);
+}
+function storageGroups(group, bytes) {
+  const colors = ['#a7b865','#79afcb','#da9a62','#b69acc','#73b9a6','#ca858b'];
+  const tiles = [];
+  let remaining = bytes;
+  for (const m of group) {
+    if (tiles.length === colors.length) break;
+    if (tiles.length && (m.size < bytes * .045 || (remaining < bytes * .09 && remaining > m.size))) break;
+    tiles.push({ ...m, tint:colors[tiles.length] });
+    remaining -= m.size;
+  }
+  const count = group.length - tiles.length;
+  if (count) tiles.push({ name:plural(count,'more mod','more mods'), size:remaining, tint:'#91968e' });
+  return { tiles, count };
 }
 function vStorage() {
-  const { mods, total, color, bar } = storageData();
+  const { mods, total } = storageData();
+  const start = S.overlay.start || 0, group = mods.slice(start);
+  const bytes = group.reduce((a,m) => a + m.size, 0);
+  const { tiles, count } = storageGroups(group, bytes);
   return dlgWrap(`<div class="dlg-h row"><h2 class="grow">Library storage</h2>${closeInsight()}</div>
-    <div class="storage-summary"><div class="row"><b class="grow">${size(total)} on disk</b>${plural(mods.length, 'mod', 'mods')}</div>
-    ${bar}<p class="muted">Installed files across all profiles, counted once. Excludes missing files and unfinished downloads.</p></div>
-    <div class="dlg-b" data-scroll="storage"><div>${mods.map((x,i) => `<button class="space-item" data-act="inspectMod" data-id="${x.id}">
-      <i style="background:${color(i)}"></i>${icon(x,'s')}<span class="grow">${esc(x.name)}</span><b>${size(x.size)}</b>${I('chevr')}</button>`).join('')}</div></div>`);
+    <div class="dlg-b">
+      <div class="row">${start ? '<button class="btn sm line" data-act="larger">Back</button>' : ''}
+      <b class="grow">${size(bytes)}${start ? ' of ' + size(total) : ' on disk'}</b>${plural(group.length,'mod','mods')}</div>
+      ${tiles.length ? `<div class="storage-map" data-shown="${group.length - count}">${storageTiles(tiles)}</div>` : '<p>No installed files on disk.</p>'}
+      <p class="muted">Installed files across all profiles, counted once. Excludes missing files and unfinished downloads.</p>
+    </div>`, 'wide');
 }
 function closeInsight() {
   return `<button class="iconbtn" data-act="closeoverlay" data-autofocus aria-label="Close (Esc)">${I('x')}</button>`;
@@ -162,7 +194,7 @@ function dependencyTree(x, expanded) {
     <div class="dep-root">${icon(x,'s')}<b class="grow">${esc(x.name)}</b>
     ${expanded ? `<button class="btn sm line" data-act="inspectMod" data-id="${x.id}">Open details</button>` : '<button class="btn sm line" id="expand-graph" data-act="graph">Expand</button>'}</div>
     <div class="branches">${groups.map(([label,mods]) => `<div class="limb ${label === 'Conflicts with' ? 'incompatible' : ''}">
-      <h3>${label}</h3>${mods.map(o => node(o, label === 'Needs')).join('')}${label === 'Conflicts with' ? '<p class="muted">The authors say these mods cannot run together. Use one at a time.</p>' : ''}</div>`).join('')}</div></div>`;
+      <h3>${label}</h3>${mods.map(o => node(o, label === 'Needs')).join('')}</div>`).join('')}</div></div>`;
 }
 function vGraph() {
   const o = S.overlay, x = MOD[o.id || S.panel?.id] || MOD.blueprinter;
@@ -181,7 +213,7 @@ function vLibrary() {
     <button class="iconbtn" data-act="libmore" title="More">${I('more')}</button></div>`;
   if (!installedIds().length) return h + `<div class="empty">${I('library')}<h2>No mods yet</h2><p>Install a mod from Browse, or drop a mod file or a modpack on this window.</p><div class="row"><button class="btn strong" data-act="gobrowse">Browse the most downloaded mods</button><button class="btn" data-act="import">Import a modpack</button></div></div>`;
   const disk = storageData();
-  h += `<button class="space-summary" id="library-space" data-act="storage"><b>Library storage</b>${disk.bar}<span>${size(disk.total)} on disk</span>${I("chevr")}</button>`;
+  h += `<button class="space-summary" id="library-space" data-act="storage"><b>Library storage</b><span class="space-bar" aria-hidden="true">${storageGroups(disk.mods, disk.total).tiles.map(m => `<i style="flex:${m.size};background:${m.tint}"></i>`).join('')}</span><span>${size(disk.total)} on disk</span>${I("chevr")}</button>`;
   h += `<div class="tools">${chip('all', 'All', c.all)}${chip('on', 'On', c.on)}${chip('off', 'Off', c.off)}${chip('upd', 'Updates', c.upd)}${chip('local', 'Local files', c.local)}${chip('prob', 'Problems', c.prob)}<span class="grow"></span>
     <div class="field" style="width:200px">${I('search')}<input id="lq" data-in="lib.q" placeholder="Filter by name" value="${esc(l.q)}"></div></div>`;
   if (S.trouble && (S.trouble.phase === 'test' || S.trouble.phase === 'base')) h += `<div class="note warn">${I('split')}<span>You are looking for a broken mod. ${S.trouble.off.length} mods are off for the test. NNOMM turns them on again at the end.</span><button class="btn sm" data-act="trouble">Continue</button></div>`;

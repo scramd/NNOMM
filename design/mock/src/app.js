@@ -223,6 +223,13 @@ const ACT = {
   play() { if (S.running) return; S.running = true; toast(`Starting Nuclear Option with ${onCount()} mods`, null, null, 4000); },
   playmenu(el) { openMenu(el, [{ label: 'Play without mods', ic: 'play', fn: () => { S.running = true; toast('Starting Nuclear Option without mods. Your profile stays as it is.', null, null, 4000); } }, '-', { label: 'Open the game folder', ic: 'folder', fn: ACT.noop }, { label: 'Open the mod log', ic: 'file', fn: ACT.noop }]); },
   storage() { S.overlay = { kind: 'storage' }; },
+  smaller(el) {
+    const o = S.overlay;
+    (o.history ||= []).push(o.start || 0);
+    o.start = (o.start || 0) + Number(el.closest('.storage-map').dataset.shown);
+    S._focus = 'space-' + storageData().mods[o.start].id;
+  },
+  larger() { S.overlay.start = S.overlay.history.pop(); S._focus = 'space-more'; },
   inspectMod(el) { S.overlay = null; ACT.openmod(el); },
   graph() { S.overlay = { kind: 'graph', id: S.panel.id, history: [] }; },
   followNode(el) {

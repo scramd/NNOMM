@@ -7,8 +7,14 @@
   step('all pages render', () => { pages(); });
   step('storage excludes missing files and opens the largest mod', () => {
     S.page = 'library'; ACT.storage(); render();
-    const rows = [...document.querySelectorAll('.space-item')];
-    const ok = rows.length === installedIds().length - 1 && !rows.some(r => r.dataset.id === 'tracers');
+    const rows = [...document.querySelectorAll('.tile-space[data-act="inspectMod"]')];
+    while (document.querySelector('[data-act="smaller"]')) {
+      ACT.smaller(document.querySelector('[data-act="smaller"]')); render();
+      rows.push(...document.querySelectorAll('.tile-space[data-act="inspectMod"]'));
+    }
+    while (S.overlay.history?.length) ACT.larger();
+    render();
+    const ok = new Set(rows.map(r => r.dataset.id)).size === installedIds().length - 1 && !rows.some(r => r.dataset.id === 'tracers');
     ACT.inspectMod(rows[0]); const opened = S.panel.id; S.panel = null;
     return ok && opened === 'satellite-map' && !S.overlay;
   });
