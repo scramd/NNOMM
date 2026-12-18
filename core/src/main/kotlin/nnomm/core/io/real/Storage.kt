@@ -468,16 +468,25 @@ class RealModStore(
         }
 
     override suspend fun installedBytes(state: AppState): Long =
+        installedBytesByMod(state).values.sum()
+
+    override suspend fun installedBytesByMod(state: AppState): Map<String, Long> =
         withContext(Dispatchers.IO) {
-            state.installed.values.sumOf { mod ->
-                mod.versions.sumOf { v ->
-                    val root = version(mod.id, v)
-                    if (!root.exists()) 0L
-                    else
-                        Files.walk(root).use { files ->
-                            files.filter { it.isRegularFile() }.mapToLong { it.fileSize() }.sum()
-                        }
-                }
+            mutex.withLock {
+                // Measure the canonical payloads only. Applied copies in the game folder can
+                // contain another mod's add-on directory and would count the same content twice.
+                state.installed.values.associate { mod ->
+                    mod.id to installedPayloadVersions(mod, state.profiles).sumOf { v ->
+                        val root = version(mod.id, v)
+                        if (!root.isDirectory()) 0L
+                        else
+                            Files.walk(root).use { files ->
+                                files.filter { it.isRegularFile(LinkOption.NOFOLLOW_LINKS) }
+                                    .mapToLong { it.fileSize() }
+                                    .sum()
+                            }
+                    }
+                }.filterValues { it > 0L }
             }
         }
 

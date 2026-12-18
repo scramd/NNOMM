@@ -290,6 +290,7 @@ data class AppState(
     val storeUsedMb: Long = 0,
     val storeUsedKb: Long? = null,
     val packSource: nnomm.core.io.PackSource? = null,
+    val installedBytesByMod: Map<String, Long>? = null,
 ) {
     private val index by lazy { catalog.associateBy { it.id } }
     val reverseIncompatibilities by lazy {

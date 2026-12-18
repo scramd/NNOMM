@@ -38,6 +38,7 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                     storeUnusedKb = null,
                     storeScanStatus = LoadStatus.IDLE,
                     storeUsedBytes = 0,
+                    installedBytesByMod = null,
                     gameStarting = false,
                 )
             }
@@ -102,7 +103,7 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
         if (!diskQueue.trySend(block).isSuccess) return
     }
 
-    // The Library's footer shows the size of the mods from the start, not only after the first change.
+    // Measure the Library at startup and after disk changes.
     // Only the real app has persistence and a mod store on disk; demo and test stores skip this.
     init {
         if (io.persistence != null) disk {}
@@ -2187,7 +2188,8 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
     private suspend fun updateStoreUsage(includeClearEstimate: Boolean = false) {
         val snapshot = state.value
         val bytes = io.modStore.usedBytes()
-        val installed = io.modStore.installedBytes(snapshot)
+        val installedByMod = io.modStore.installedBytesByMod(snapshot)
+        val installed = installedByMod?.values?.sum() ?: io.modStore.installedBytes(snapshot)
         val unused =
             if (includeClearEstimate) (io.modStore.unusedBytes(snapshot) + 1023) / 1024
             else snapshot.storeUnusedKb ?: snapshot.storeUnusedMb?.times(1024)
@@ -2196,6 +2198,7 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                 storeUsedMb = bytes / 1024 / 1024,
                 storeUsedBytes = bytes,
                 storeUsedKb = (installed + 1023) / 1024,
+                installedBytesByMod = installedByMod,
                 storeUnusedMb = unused?.div(1024),
                 storeUnusedKb = unused,
             )

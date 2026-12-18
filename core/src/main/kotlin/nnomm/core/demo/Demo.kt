@@ -120,6 +120,7 @@ object Demo {
             GameInfo("sandbox/game", "0.34.6", true, "5.4.23.4"),
             installed,
             profiles,
+            installedBytesByMod = demoInstalledBytes(catalog, installed, profiles),
             settings =
                 defaultSettings()
                     .copy(
@@ -253,6 +254,9 @@ object Demo {
                 }
             },
             object : ModStore {
+                override suspend fun installedBytesByMod(state: AppState): Map<String, Long> =
+                    demoInstalledBytes(state.catalog, state.installed, state.profiles)
+
                 override suspend fun put(id: String, version: String, file: DownloadedFile) {}
 
                 override suspend fun remove(ids: List<String>) {}
@@ -399,3 +403,15 @@ fun prevVersion(v: String): String {
 }
 
 fun demoStore(scope: CoroutineScope? = null) = AppStore(Demo.state(), Demo.io(), scope)
+
+private fun demoInstalledBytes(
+    catalog: List<CatalogMod>,
+    installed: Map<String, InstalledMod>,
+    profiles: List<Profile>,
+): Map<String, Long> =
+    catalog.mapNotNull { mod ->
+        val entry = installed[mod.id] ?: return@mapNotNull null
+        val versions = installedPayloadVersions(entry, profiles)
+        val bytes = mod.versions.filter { it.version in versions }.sumOf { (it.sizeKb ?: 0L) * 1024 }
+        if (bytes > 0) mod.id to bytes else null
+    }.toMap()

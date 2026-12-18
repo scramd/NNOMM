@@ -98,6 +98,8 @@ interface ModStore {
 
     suspend fun installedBytes(state: AppState): Long = usedBytes()
 
+    suspend fun installedBytesByMod(state: AppState): Map<String, Long>? = null
+
     /** Unknown provenance is retained: its only copy may be in this store. */
     suspend fun keepInLibrary(id: String, versions: Set<String>): Boolean = true
 
@@ -105,6 +107,16 @@ interface ModStore {
         error("Moving the store is unavailable")
     }
 }
+
+/** Versions kept for the Library and its current profiles, including disabled mods. */
+internal fun installedPayloadVersions(mod: InstalledMod, profiles: List<Profile>): Set<String> =
+    if (mod.fileMissing) emptySet()
+    else
+        buildSet {
+            add(mod.defaultVersion)
+            profiles.mapNotNullTo(this) { mod.profiles[it.id]?.version }
+            retainAll(mod.versions)
+        }
 
 /** Only managed files can be changed; takeover copies existing files without changing the game. */
 class DoorstopSettingsFailure(cause: Exception? = null) :
