@@ -8,3 +8,11 @@ A click-through draft of the NNOMM user interface. All data is invented. It touc
 - `../DESIGN.md` describes the design and lists the address keys that select a screen.
 
 The typeface is Archivo, under the SIL Open Font License (`Archivo-OFL.txt`).
+
+## Library draft
+
+Use these addresses after opening the mock. The sizes are sample data. The draft uses one installed copy per mod and excludes missing files.
+
+- `#page=library&overlay=storage` opens the storage breakdown. Choose a mod to inspect it.
+- `#page=library&panel=mod:harrier-kai&tab=needs` shows the aircraft's dependency. Expand to see other aircraft that use Blueprinter. Choose a mod to follow its links. Back retraces your steps.
+- `#page=library&panel=mod:spectator&tab=needs` shows a conflict. The Needs count includes only required mods.

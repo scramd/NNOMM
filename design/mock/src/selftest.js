@@ -5,6 +5,23 @@
   const step = (name, fn) => { try { const r = fn(); render(); out.push((r === false ? 'FAIL ' : 'ok   ') + name); } catch (e) { out.push('ERROR ' + name + ': ' + e.message); } };
   const pages = () => ['browse', 'library', 'servers', 'settings'].forEach(p => { S.page = p; render(); });
   step('all pages render', () => { pages(); });
+  step('storage excludes missing files and opens the largest mod', () => {
+    S.page = 'library'; ACT.storage(); render();
+    const rows = [...document.querySelectorAll('.space-item')];
+    const ok = rows.length === installedIds().length - 1 && !rows.some(r => r.dataset.id === 'tracers');
+    ACT.inspectMod(rows[0]); const opened = S.panel.id; S.panel = null;
+    return ok && opened === 'satellite-map' && !S.overlay;
+  });
+  step('graph follows shared dependencies and goes back', () => {
+    ACT.openmod(el('harrier-kai')); S.panel.tab = 'needs'; ACT.graph(); render();
+    const other = document.querySelector('.dlg [data-id="vortex"]');
+    ACT.followNode(el('blueprinter')); render();
+    const linked = document.querySelectorAll('.dlg [data-act="followNode"]').length;
+    ACT.graphBack(); const back = S.overlay.id; ACT.closeoverlay(); S.panel = null;
+    return !!other && linked >= 3 && back === 'harrier-kai';
+  });
+  step('conflicts work in both directions', () =>
+    ['free-cam','spectator'].every(id => dependencyTree(MOD[id], false).includes('Conflicts with')));
   step('tile letters split names without spaces, Nuclear left out only when chosen', () => {
     const cases = [['Auto Pilot', false, 'AP'], ['Minimap', false, 'MI'], ['F-18   XL', false, 'FX'], ['Ægis', false, 'ÆG'], ['NuclearMinimap', false, 'NM'], ['NuclearMapTrails', false, 'NM'], ['ChaseCamPlus', false, 'CC'], ['NOAutopilot', false, 'NA'], ['KaceyTronic-RWR', false, 'KT'], ['NO-FuelBurnEnduranceTimer', false, 'NF'], ['mouse_dpi_plus', false, 'MD'], ['F-18', false, 'F1'], ['SITREP', false, 'SI'], ['uuvr', false, 'UU'], ['ÆgisKai', false, 'ÆK'], ['Nuclear Minimap', false, 'NM'], ['MapTrails 日本語', false, 'MA'],
       ['NuclearMapTrails', true, 'MT'], ['Nuclear Map Trails', true, 'MT'], ['NuclearOptionVRFix', true, 'OV'], ['NuclearMinimap', true, 'NM'], ['Nuclear', true, 'NU'], ['BothBrakesMod', true, 'BB']];

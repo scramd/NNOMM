@@ -112,6 +112,66 @@ function vBrowse() {
   return h + '</div></div>';
 }
 
+function storageData() {
+  // Mock one installed copy per mod. Add-ons have separate entries.
+  const mods = installedIds().filter(id => INST[id].problem !== 'missing')
+    .map(id => MOD[id]).sort((a,b) => b.size - a.size);
+  const total = mods.reduce((n,x) => n + x.size, 0);
+  const colors = ['var(--on)', '#689eb5', '#c2965a', '#a28bc0'];
+  const color = i => colors[i] || 'var(--text-3)';
+  const parts = mods.slice(0, colors.length).map(x => x.size);
+  parts.push(total - parts.reduce((n,k) => n + k, 0));
+  const bar = `<span class="space-bar" aria-hidden="true">${parts.map((k,i) => k ? `<i style="flex:${k};background:${color(i)}"></i>` : '').join('')}</span>`;
+  return { mods, total, color, bar };
+}
+function vStorage() {
+  const { mods, total, color, bar } = storageData();
+  return dlgWrap(`<div class="dlg-h row"><h2 class="grow">Library storage</h2>${closeInsight()}</div>
+    <div class="storage-summary"><div class="row"><b class="grow">${size(total)} on disk</b>${plural(mods.length, 'mod', 'mods')}</div>
+    ${bar}<p class="muted">Installed files across all profiles, counted once. Excludes missing files and unfinished downloads.</p></div>
+    <div class="dlg-b" data-scroll="storage"><div>${mods.map((x,i) => `<button class="space-item" data-act="inspectMod" data-id="${x.id}">
+      <i style="background:${color(i)}"></i>${icon(x,'s')}<span class="grow">${esc(x.name)}</span><b>${size(x.size)}</b>${I('chevr')}</button>`).join('')}</div></div>`);
+}
+function closeInsight() {
+  return `<button class="iconbtn" data-act="closeoverlay" data-autofocus aria-label="Close (Esc)">${I('x')}</button>`;
+}
+function relations(x) {
+  const conflicts = MODS.filter(o => x.conflicts.includes(o.id) || o.conflicts.includes(x.id));
+  const users = MODS.filter(o => o.deps.includes(x.id) && isInst(o.id));
+  return [['Needs', x.deps.map(id => MOD[id])], ['Needed by', users], ['Conflicts with', conflicts]];
+}
+function dependencyTree(x, expanded) {
+  const groups = relations(x).filter(([,mods]) => mods.length);
+  if (!groups.length && !expanded) return '<p>No dependencies or conflicts listed.</p>';
+  const node = (o, required, depth = 1) => {
+    const id = o.id, missing = INST[id]?.problem === 'missing';
+    const state = missing ? 'File missing' : !isInst(id) ? 'Not installed' : isOn(id) ? 'On' : 'Off';
+    let action = '';
+    if (!expanded && required) {
+      if (missing && S.mock === 'offline') action = '<button class="btn sm" disabled title="Needs a connection">Repair</button>';
+      else if (dlOf(id) || missing || !isInst(id)) action = modAction(o, 'sm');
+      else if (!isOn(id)) action = `<button class="btn sm line" data-act="turnon" data-id="${id}">Turn on</button>`;
+    }
+    // Show one more step without cycling back through the selected mod.
+    const next = expanded && depth === 1 ? relations(o).slice(0, 2).map(([label, linked]) =>
+      [label, linked.filter(m => m.id !== x.id)]).filter(([, linked]) => linked.length) : [];
+    return `<div class="branch"><button data-act="${expanded ? 'followNode' : 'openmod'}" data-id="${id}">
+      ${icon(o,'s')}<span class="grow">${esc(o.name)}</span><small class="${state === 'On' ? 'live' : 'muted'}">${state}</small></button>${action}</div>${next.map(([label, linked]) => `<div class="limb nested"><h3>${label}</h3>${linked.map(m => node(m, false, 2)).join('')}</div>`).join('')}`;
+  };
+  return `<div class="dep-tree">
+    <div class="dep-root">${icon(x,'s')}<b class="grow">${esc(x.name)}</b>
+    ${expanded ? `<button class="btn sm line" data-act="inspectMod" data-id="${x.id}">Open details</button>` : '<button class="btn sm line" id="expand-graph" data-act="graph">Expand</button>'}</div>
+    <div class="branches">${groups.map(([label,mods]) => `<div class="limb ${label === 'Conflicts with' ? 'incompatible' : ''}">
+      <h3>${label}</h3>${mods.map(o => node(o, label === 'Needs')).join('')}${label === 'Conflicts with' ? '<p class="muted">The authors say these mods cannot run together. Use one at a time.</p>' : ''}</div>`).join('')}</div></div>`;
+}
+function vGraph() {
+  const o = S.overlay, x = MOD[o.id || S.panel?.id] || MOD.blueprinter;
+  return dlgWrap(`<div class="dlg-h row"><h2 class="grow">Dependencies and conflicts</h2>${closeInsight()}</div>
+    <div class="dlg-b" data-scroll="links-${x.id}"><p>Choose a mod to follow its links. On and Off refer to ${esc(profile().name)}.</p>
+    ${dependencyTree(x, true)}</div>
+    <div class="dlg-f"><button class="btn ghost left" data-act="graphBack" ${o.history?.length ? '' : 'disabled'}>Back</button><button class="btn" data-act="closeoverlay">Close</button></div>`, 'wide');
+}
+
 function vLibrary() {
   const c = libCounts(), ids = libList(), l = S.lib, p = profile(), ups = updates();
   const chip = (k, t, n) => `<button class="chip ${l.filter === k ? 'cur' : ''}" data-act="libfilter" data-v="${k}">${t}<span class="n">${n}</span></button>`;
@@ -120,6 +180,8 @@ function vLibrary() {
     <button class="btn" data-act="addfile">${I('plus')}Add from a file</button>
     <button class="iconbtn" data-act="libmore" title="More">${I('more')}</button></div>`;
   if (!installedIds().length) return h + `<div class="empty">${I('library')}<h2>No mods yet</h2><p>Install a mod from Browse, or drop a mod file or a modpack on this window.</p><div class="row"><button class="btn strong" data-act="gobrowse">Browse the most downloaded mods</button><button class="btn" data-act="import">Import a modpack</button></div></div>`;
+  const disk = storageData();
+  h += `<button class="space-summary" id="library-space" data-act="storage"><b>Library storage</b>${disk.bar}<span>${size(disk.total)} on disk</span>${I("chevr")}</button>`;
   h += `<div class="tools">${chip('all', 'All', c.all)}${chip('on', 'On', c.on)}${chip('off', 'Off', c.off)}${chip('upd', 'Updates', c.upd)}${chip('local', 'Local files', c.local)}${chip('prob', 'Problems', c.prob)}<span class="grow"></span>
     <div class="field" style="width:200px">${I('search')}<input id="lq" data-in="lib.q" placeholder="Filter by name" value="${esc(l.q)}"></div></div>`;
   if (S.trouble && (S.trouble.phase === 'test' || S.trouble.phase === 'base')) h += `<div class="note warn">${I('split')}<span>You are looking for a broken mod. ${S.trouble.off.length} mods are off for the test. NNOMM turns them on again at the end.</span><button class="btn sm" data-act="trouble">Continue</button></div>`;
@@ -143,7 +205,7 @@ function vLibrary() {
       <button class="iconbtn sm" data-act="rowmenu" data-id="${id}" title="More">${I('more')}</button></div>`;
   });
   if (!ids.length) h += `<div class="empty"><h2>No mod in this view</h2><button class="btn" data-act="libclear">Show all mods</button></div>`;
-  h += `</div><div class="footline"><span>Mod loader BepInEx 5.4.23.4</span><span>Game ${GAME_VERSION}</span><span>${size(installedIds().reduce((a, id) => a + MOD[id].size, 0))} of mods</span></div></div>`;
+  h += `</div><div class="footline"><span>Mod loader BepInEx 5.4.23.4</span><span>Game ${GAME_VERSION}</span></div></div>`;
   if (l.sel.size) {
     const s = [...l.sel];
     h += `<div class="bulk"><b>${s.length} selected</b><button class="btn sm" data-act="bulk" data-v="on">Turn on</button><button class="btn sm" data-act="bulk" data-v="off">Turn off</button>${s.some(hasUpdate) ? `<button class="btn sm upd" data-act="bulk" data-v="update">Update</button>` : ''}<button class="btn sm danger" data-act="bulk" data-v="remove" title="${multi() ? 'Removes the mods from this computer, for all profiles' : 'Removes the mods from this computer'}">Uninstall</button><button class="iconbtn sm" data-act="bulk" data-v="clear" title="Clear the selection">${I('x')}</button></div>`;
@@ -246,10 +308,7 @@ function vMain() { return { browse: vBrowse, library: vLibrary, servers: vServer
 
 function pMod() {
   const x = MOD[S.panel.id], st = INST[x.id], tab = x.local ? 'about' : (S.panel.tab || 'about'), inst = isInst(x.id), d = dlOf(x.id), v = inst ? verOf(x.id) : x.v, p = profile();
-  const conf = [...new Set(x.conflicts.concat(MODS.filter(o => o.conflicts.includes(x.id)).map(o => o.id)))];
-  const usedBy = MODS.filter(o => o.deps.includes(x.id) && isInst(o.id));
-  const needN = x.deps.length + conf.length;
-  const row = id => `<button class="row linkbtn" style="text-decoration:none;color:var(--text)" data-act="openmod" data-id="${id}">${icon(MOD[id], 's')}${esc(MOD[id].name)}</button>`;
+  const needN = x.deps.length;
   const main = d ? modAction(x) : !inst ? `<button class="btn strong lg" data-act="install" data-id="${x.id}" ${S.mock === 'offline' ? 'disabled' : ''}>Install<span style="font-weight:400;opacity:.75">${size(x.size)}</span></button>`
     : st.problem === 'missing' ? modAction(x) : hasUpdate(x.id) ? `<button class="btn upd lg" data-act="update" data-id="${x.id}">Update to ${x.v}</button>`
     : x.local ? `<button class="btn line lg" data-act="noop">${I('file')}Replace the file</button>` : '';
@@ -281,10 +340,7 @@ function pMod() {
   } else if (tab === 'new') {
     h += notesFor(x.id).map(([nv, when, lines]) => `<div class="ver"><div class="h"><b>${nv}</b><span class="faint">${when}</span>${inst && v === nv ? `<span class="badge ok">${multi() ? 'in ' + esc(p.name) : 'installed'}</span>` : ''}</div>${lines.length ? `<ul>${lines.map(l => `<li>${esc(l)}</li>`).join('')}</ul>` : '<p class="faint">The author gave no notes for this version.</p>'}</div>`).join('') + `<p class="faint">The notes come from the mod's release page.</p>`;
   } else {
-    const depRow = id => { const o = MOD[id]; const s = !isInst(id) ? ['Not installed', `<button class="btn sm" data-act="install" data-id="${id}">Install</button>`] : !isOn(id) ? ['Off', `<button class="btn sm line" data-act="turnon" data-id="${id}">Turn on</button>`] : ['On', `<span class="st-on" style="height:auto">${I('check')}</span>`]; return `<div class="kv">${row(id)}<span class="end">${dlOf(id) ? modAction(o) : s[0] + ' ' + s[1]}</span></div>`; };
-    h += `<div><h3>Needs these mods</h3>${x.deps.length ? x.deps.map(depRow).join('') : '<p>Nothing listed.</p>'}</div>`;
-    if (conf.length) h += `<div><h3>Does not work together with</h3>${conf.map(id => `<div class="kv">${row(id)}<span class="end">${isOn(id) ? 'On' : isInst(id) ? 'Off' : 'Not installed'}</span></div>`).join('')}<p class="faint" style="margin-top:6px">The authors marked these mods as not compatible. Use one of them at a time.</p></div>`;
-    if (usedBy.length) h += `<div><h3>Your mods that need this one</h3>${usedBy.map(o => `<div class="kv">${row(o.id)}</div>`).join('')}</div>`;
+    h += dependencyTree(x, false);
   }
   return h + '</div>';
 }

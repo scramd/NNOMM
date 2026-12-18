@@ -56,6 +56,9 @@ if ($Shots) {
         '35-servers-narrow'   = @('page=servers', 760, 820)
         '36-browse-tags'      = @('page=browse&tags=HUD,Map', 1360, 860)
         '37-browse-hide-tags' = @('page=browse&tags=HUD&hide=Map,Multiplayer', 1360, 860)
+        '38-library-storage'  = @('page=library&overlay=storage', 1360, 860)
+        '39-library-graph'    = @('page=library&panel=mod:harrier-kai&tab=needs&overlay=graph', 1360, 860)
+        '40-library-conflict' = @('page=library&panel=mod:spectator&tab=needs&theme=light', 760, 860)
     }
     foreach ($k in $list.Keys) {
         $v = $list[$k]

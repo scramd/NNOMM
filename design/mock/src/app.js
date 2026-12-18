@@ -167,7 +167,7 @@ function vMenu() {
 function vLayer() {
   let h = S.mock === 'first' ? vFirst() : '';
   const o = S.overlay;
-  if (o) h += { palette: vPalette, import: vImport, packupdate: vPackUpdate, newprofile: vNewProfile, share: vShare, trouble: vTrouble, confirm: vConfirm, drop: vDrop, rename: vRename }[o.kind]();
+  if (o) h += { storage: vStorage, graph: vGraph, palette: vPalette, import: vImport, packupdate: vPackUpdate, newprofile: vNewProfile, share: vShare, trouble: vTrouble, confirm: vConfirm, drop: vDrop, rename: vRename }[o.kind]();
   if (S.dlpop) h += vDlPop();
   if (S.menu) h += vMenu();
   if (S.toasts.length) h += `<div class="toasts">${S.toasts.map(t => `<div class="toast"><span>${esc(t.text)}</span>${t.action ? `<button data-act="toast" data-id="${t.id}">${esc(t.action)}</button>` : ''}<button class="x" data-act="toastclose" data-id="${t.id}" title="Close">${I('x')}</button></div>`).join('')}</div>`;
@@ -222,6 +222,15 @@ const ACT = {
   profmore(el) { openMenu(el, profileItems(el.dataset.id)); },
   play() { if (S.running) return; S.running = true; toast(`Starting Nuclear Option with ${onCount()} mods`, null, null, 4000); },
   playmenu(el) { openMenu(el, [{ label: 'Play without mods', ic: 'play', fn: () => { S.running = true; toast('Starting Nuclear Option without mods. Your profile stays as it is.', null, null, 4000); } }, '-', { label: 'Open the game folder', ic: 'folder', fn: ACT.noop }, { label: 'Open the mod log', ic: 'file', fn: ACT.noop }]); },
+  storage() { S.overlay = { kind: 'storage' }; },
+  inspectMod(el) { S.overlay = null; ACT.openmod(el); },
+  graph() { S.overlay = { kind: 'graph', id: S.panel.id, history: [] }; },
+  followNode(el) {
+    const o = S.overlay;
+    (o.history ||= []).push(o.id || S.panel?.id || 'blueprinter');
+    o.id = el.dataset.id;
+  },
+  graphBack() { S.overlay.id = S.overlay.history.pop(); },
   openmod(el) { S.panel = { kind: 'mod', id: el.dataset.id, tab: 'about' }; if (S.overlay && S.overlay.kind === 'trouble') S.overlay = null; },
   opensrv(el) { if (!S.panel || S.panel.id !== el.dataset.id) { S.srv.mode = null; S.srv.pw = ''; } S.panel = { kind: 'server', id: el.dataset.id }; },
   closepanel() { S.panel = null; },
@@ -333,7 +342,13 @@ const ACT = {
   ovset(el) { const id = setPid(); (S.set.ov[id] = S.set.ov[id] || {})[el.dataset.key] = VAL[el.dataset.key]; },
   ovclear() { const o = S.set.ov[setPid()] || {}; Object.keys(o).forEach(k => { if (!SETTINGS.find(s => s.key === k).profileOnly) delete o[k]; }); },
   ovreset(el) { delete S.set.ov[setPid()][el.dataset.key]; },
-  closeoverlay() { if (S.trouble && S.trouble.phase === 'nomod') S.trouble = null; if (S.trouble && S.trouble.phase === 'found') { const id = S.trouble.found; S.trouble = null; toast(`${MOD[id].name} stays off`); } S.overlay = null; },
+  closeoverlay() {
+    if (S.overlay?.kind === 'storage') S._focus = 'library-space';
+    if (S.overlay?.kind === 'graph') S._focus = 'expand-graph';
+    if (S.trouble && S.trouble.phase === 'nomod') S.trouble = null;
+    if (S.trouble && S.trouble.phase === 'found') { const id = S.trouble.found; S.trouble = null; toast(`${MOD[id].name} stays off`); }
+    S.overlay = null;
+  },
   oset(el) { const { k, v } = el.dataset; S.overlay[k] = v === 'toggle' ? !S.overlay[k] : v; },
   doimport() {
     const P = PACK_IMPORT, o = S.overlay, rows = importRows(o), last = () => S.downloads[S.downloads.length - 1];
@@ -498,13 +513,19 @@ document.addEventListener('keydown', e => {
   const typing = /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName), ctrl = e.ctrlKey || e.metaKey, k = e.key;
   let hit = true;
   if (k === 'Enter' && !ctrl && e.target.matches && e.target.matches('[tabindex][data-act]')) { e.preventDefault(); e.target.click(); return; }
+  if (['graph', 'storage'].includes(S.overlay?.kind) && k === 'Tab') {
+    const buttons = [...document.querySelectorAll('.dlg button:not(:disabled)')];
+    const edge = e.shiftKey ? buttons[0] : buttons.at(-1);
+    if (e.target === edge) { e.preventDefault(); (e.shiftKey ? buttons.at(-1) : buttons[0]).focus(); }
+    return;
+  }
   if (S.overlay && S.overlay.kind === 'palette' && ['ArrowDown', 'ArrowUp', 'Enter'].includes(k)) {
     const n = (S.pal.items || []).length;
     if (k === 'Enter') { const it = S.pal.items[S.pal.idx]; S.overlay = null; if (it) (ctrl && it.alt ? it.alt : it.fn)(); }
     else if (n) S.pal.idx = (S.pal.idx + (k === 'ArrowDown' ? 1 : n - 1)) % n;
   }
   else if (ctrl && k.toLowerCase() === 'k') S.overlay && S.overlay.kind === 'palette' ? S.overlay = null : ACT.palette();
-  else if (k === 'Escape') { if (S.menu || S.dlpop) { S.menu = null; S.dlpop = false; } else if (S.overlay) S.overlay = null; else if (typing && e.target.value) { setPath(e.target.dataset.in, ''); } else if (S.panel) S.panel = null; else if (S.lib.sel.size) S.lib.sel.clear(); else hit = false; }
+  else if (k === 'Escape') { if (S.menu || S.dlpop) { S.menu = null; S.dlpop = false; } else if (['graph', 'storage'].includes(S.overlay?.kind)) ACT.closeoverlay(); else if (S.overlay) S.overlay = null; else if (typing && e.target.value) { setPath(e.target.dataset.in, ''); } else if (S.panel) S.panel = null; else if (S.lib.sel.size) S.lib.sel.clear(); else hit = false; }
   else if (k === 'Enter' && !ctrl && !e.shiftKey && !e.altKey && S.overlay && ['import', 'newprofile', 'share', 'rename', 'packupdate'].includes(S.overlay.kind) && !(e.target.closest && e.target.closest('button'))) {
     // Enter confirms a dialog, also from a text field. Never in the danger zone.
     e.preventDefault(); const b = $('.dlg-f .btn.strong'); if (b && !b.disabled) b.click(); return;

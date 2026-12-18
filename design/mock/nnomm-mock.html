@@ -438,6 +438,45 @@ html.standalone body { margin: 0; padding: 14px 16px; }
 }
 @media (prefers-reduced-motion: reduce) { .nn *, .nn *::after { animation: none !important; transition: none !important; } }
 
+/* Library storage and mod links */
+.space-summary, .space-item, .dep-root, .branch, .branch > button:first-child {
+  display:flex; align-items:center; gap:9px; text-align:left; min-width:0;
+}
+.space-summary { margin:0 18px 10px; padding:7px 10px; border-radius:var(--r); background:var(--raise); color:var(--text-2); }
+.space-summary b, .space-item b { font-weight:550; color:var(--text); }
+.space-bar { display:flex; flex:1; height:7px; overflow:hidden; border-radius:3px; gap:2px; }
+.storage-summary { padding:12px 18px 4px; }
+.storage-summary .space-bar { margin:10px 0; height:12px; }
+.space-item { width:100%; padding:7px 5px; border-bottom:1px solid var(--line); }
+.space-item i { width:8px; height:8px; border-radius:2px; }
+.space-summary:hover, .space-item:hover, .branch:has(> button:first-child:hover) { background:var(--raise-2); color:var(--text); }
+.dep-root, .branch { border:1px solid var(--line-2); border-radius:var(--r); color:var(--text); background:var(--bg); }
+.dep-root { padding:9px; background:var(--raise-2); }
+.limb { padding:15px 0 0 19px; margin-left:19px; border-left:1px solid var(--text-3); position:relative; }
+.limb h3 { font-size:12px; font-weight:550; margin:0 0 7px; color:var(--text-2); }
+.branch { position:relative; margin-top:6px; padding-right:6px; }
+.branch > button:first-child { flex:1; padding:8px; }
+.branch small { font-size:12px; white-space:nowrap; }
+.branch .live { color:var(--on); }
+.branch::before { content:""; position:absolute; width:19px; left:-20px; top:50%; border-top:1px solid var(--text-3); }
+.limb:last-child > .branch:last-of-type::after { content:""; position:absolute; left:-21px; top:calc(50% + 1px); bottom:-1px; width:2px; background:var(--bg); }
+.dlg .limb:last-child > .branch:last-of-type::after { background:var(--raise); }
+.incompatible > h3, .incompatible > .branch .live { color:var(--warn); }
+.incompatible > .branch, .incompatible > .branch::before { border-color:var(--warn); }
+.incompatible p { margin:8px 0 0; font-size:12px; }
+
+.nested { margin:0 0 8px 19px; }
+.nested .branch { border-color:var(--line-2); }
+.nested h3 { color:var(--text-2); }
+
+/* Stop the parent line at its final child, even when that child has more links. */
+.limb:last-child > .branch:has(+ .nested:last-child)::after {
+  content:""; position:absolute; left:-21px; top:calc(50% + 1px); bottom:-1px; width:2px; background:var(--raise);
+}
+.limb:last-child > .nested:last-child::before {
+  content:""; position:absolute; left:-40px; top:0; bottom:0; width:2px; background:var(--raise);
+}
+
 </style></head><body>
 <div class="stage">
   <div class="nn" id="nn" data-theme="dark">
@@ -1039,6 +1078,66 @@ function vBrowse() {
   return h + '</div></div>';
 }
 
+function storageData() {
+  // Mock one installed copy per mod. Add-ons have separate entries.
+  const mods = installedIds().filter(id => INST[id].problem !== 'missing')
+    .map(id => MOD[id]).sort((a,b) => b.size - a.size);
+  const total = mods.reduce((n,x) => n + x.size, 0);
+  const colors = ['var(--on)', '#689eb5', '#c2965a', '#a28bc0'];
+  const color = i => colors[i] || 'var(--text-3)';
+  const parts = mods.slice(0, colors.length).map(x => x.size);
+  parts.push(total - parts.reduce((n,k) => n + k, 0));
+  const bar = `<span class="space-bar" aria-hidden="true">${parts.map((k,i) => k ? `<i style="flex:${k};background:${color(i)}"></i>` : '').join('')}</span>`;
+  return { mods, total, color, bar };
+}
+function vStorage() {
+  const { mods, total, color, bar } = storageData();
+  return dlgWrap(`<div class="dlg-h row"><h2 class="grow">Library storage</h2>${closeInsight()}</div>
+    <div class="storage-summary"><div class="row"><b class="grow">${size(total)} on disk</b>${plural(mods.length, 'mod', 'mods')}</div>
+    ${bar}<p class="muted">Installed files across all profiles, counted once. Excludes missing files and unfinished downloads.</p></div>
+    <div class="dlg-b" data-scroll="storage"><div>${mods.map((x,i) => `<button class="space-item" data-act="inspectMod" data-id="${x.id}">
+      <i style="background:${color(i)}"></i>${icon(x,'s')}<span class="grow">${esc(x.name)}</span><b>${size(x.size)}</b>${I('chevr')}</button>`).join('')}</div></div>`);
+}
+function closeInsight() {
+  return `<button class="iconbtn" data-act="closeoverlay" data-autofocus aria-label="Close (Esc)">${I('x')}</button>`;
+}
+function relations(x) {
+  const conflicts = MODS.filter(o => x.conflicts.includes(o.id) || o.conflicts.includes(x.id));
+  const users = MODS.filter(o => o.deps.includes(x.id) && isInst(o.id));
+  return [['Needs', x.deps.map(id => MOD[id])], ['Needed by', users], ['Conflicts with', conflicts]];
+}
+function dependencyTree(x, expanded) {
+  const groups = relations(x).filter(([,mods]) => mods.length);
+  if (!groups.length && !expanded) return '<p>No dependencies or conflicts listed.</p>';
+  const node = (o, required, depth = 1) => {
+    const id = o.id, missing = INST[id]?.problem === 'missing';
+    const state = missing ? 'File missing' : !isInst(id) ? 'Not installed' : isOn(id) ? 'On' : 'Off';
+    let action = '';
+    if (!expanded && required) {
+      if (missing && S.mock === 'offline') action = '<button class="btn sm" disabled title="Needs a connection">Repair</button>';
+      else if (dlOf(id) || missing || !isInst(id)) action = modAction(o, 'sm');
+      else if (!isOn(id)) action = `<button class="btn sm line" data-act="turnon" data-id="${id}">Turn on</button>`;
+    }
+    // Show one more step without cycling back through the selected mod.
+    const next = expanded && depth === 1 ? relations(o).slice(0, 2).map(([label, linked]) =>
+      [label, linked.filter(m => m.id !== x.id)]).filter(([, linked]) => linked.length) : [];
+    return `<div class="branch"><button data-act="${expanded ? 'followNode' : 'openmod'}" data-id="${id}">
+      ${icon(o,'s')}<span class="grow">${esc(o.name)}</span><small class="${state === 'On' ? 'live' : 'muted'}">${state}</small></button>${action}</div>${next.map(([label, linked]) => `<div class="limb nested"><h3>${label}</h3>${linked.map(m => node(m, false, 2)).join('')}</div>`).join('')}`;
+  };
+  return `<div class="dep-tree">
+    <div class="dep-root">${icon(x,'s')}<b class="grow">${esc(x.name)}</b>
+    ${expanded ? `<button class="btn sm line" data-act="inspectMod" data-id="${x.id}">Open details</button>` : '<button class="btn sm line" id="expand-graph" data-act="graph">Expand</button>'}</div>
+    <div class="branches">${groups.map(([label,mods]) => `<div class="limb ${label === 'Conflicts with' ? 'incompatible' : ''}">
+      <h3>${label}</h3>${mods.map(o => node(o, label === 'Needs')).join('')}${label === 'Conflicts with' ? '<p class="muted">The authors say these mods cannot run together. Use one at a time.</p>' : ''}</div>`).join('')}</div></div>`;
+}
+function vGraph() {
+  const o = S.overlay, x = MOD[o.id || S.panel?.id] || MOD.blueprinter;
+  return dlgWrap(`<div class="dlg-h row"><h2 class="grow">Dependencies and conflicts</h2>${closeInsight()}</div>
+    <div class="dlg-b" data-scroll="links-${x.id}"><p>Choose a mod to follow its links. On and Off refer to ${esc(profile().name)}.</p>
+    ${dependencyTree(x, true)}</div>
+    <div class="dlg-f"><button class="btn ghost left" data-act="graphBack" ${o.history?.length ? '' : 'disabled'}>Back</button><button class="btn" data-act="closeoverlay">Close</button></div>`, 'wide');
+}
+
 function vLibrary() {
   const c = libCounts(), ids = libList(), l = S.lib, p = profile(), ups = updates();
   const chip = (k, t, n) => `<button class="chip ${l.filter === k ? 'cur' : ''}" data-act="libfilter" data-v="${k}">${t}<span class="n">${n}</span></button>`;
@@ -1047,6 +1146,8 @@ function vLibrary() {
     <button class="btn" data-act="addfile">${I('plus')}Add from a file</button>
     <button class="iconbtn" data-act="libmore" title="More">${I('more')}</button></div>`;
   if (!installedIds().length) return h + `<div class="empty">${I('library')}<h2>No mods yet</h2><p>Install a mod from Browse, or drop a mod file or a modpack on this window.</p><div class="row"><button class="btn strong" data-act="gobrowse">Browse the most downloaded mods</button><button class="btn" data-act="import">Import a modpack</button></div></div>`;
+  const disk = storageData();
+  h += `<button class="space-summary" id="library-space" data-act="storage"><b>Library storage</b>${disk.bar}<span>${size(disk.total)} on disk</span>${I("chevr")}</button>`;
   h += `<div class="tools">${chip('all', 'All', c.all)}${chip('on', 'On', c.on)}${chip('off', 'Off', c.off)}${chip('upd', 'Updates', c.upd)}${chip('local', 'Local files', c.local)}${chip('prob', 'Problems', c.prob)}<span class="grow"></span>
     <div class="field" style="width:200px">${I('search')}<input id="lq" data-in="lib.q" placeholder="Filter by name" value="${esc(l.q)}"></div></div>`;
   if (S.trouble && (S.trouble.phase === 'test' || S.trouble.phase === 'base')) h += `<div class="note warn">${I('split')}<span>You are looking for a broken mod. ${S.trouble.off.length} mods are off for the test. NNOMM turns them on again at the end.</span><button class="btn sm" data-act="trouble">Continue</button></div>`;
@@ -1070,7 +1171,7 @@ function vLibrary() {
       <button class="iconbtn sm" data-act="rowmenu" data-id="${id}" title="More">${I('more')}</button></div>`;
   });
   if (!ids.length) h += `<div class="empty"><h2>No mod in this view</h2><button class="btn" data-act="libclear">Show all mods</button></div>`;
-  h += `</div><div class="footline"><span>Mod loader BepInEx 5.4.23.4</span><span>Game ${GAME_VERSION}</span><span>${size(installedIds().reduce((a, id) => a + MOD[id].size, 0))} of mods</span></div></div>`;
+  h += `</div><div class="footline"><span>Mod loader BepInEx 5.4.23.4</span><span>Game ${GAME_VERSION}</span></div></div>`;
   if (l.sel.size) {
     const s = [...l.sel];
     h += `<div class="bulk"><b>${s.length} selected</b><button class="btn sm" data-act="bulk" data-v="on">Turn on</button><button class="btn sm" data-act="bulk" data-v="off">Turn off</button>${s.some(hasUpdate) ? `<button class="btn sm upd" data-act="bulk" data-v="update">Update</button>` : ''}<button class="btn sm danger" data-act="bulk" data-v="remove" title="${multi() ? 'Removes the mods from this computer, for all profiles' : 'Removes the mods from this computer'}">Uninstall</button><button class="iconbtn sm" data-act="bulk" data-v="clear" title="Clear the selection">${I('x')}</button></div>`;
@@ -1173,10 +1274,7 @@ function vMain() { return { browse: vBrowse, library: vLibrary, servers: vServer
 
 function pMod() {
   const x = MOD[S.panel.id], st = INST[x.id], tab = x.local ? 'about' : (S.panel.tab || 'about'), inst = isInst(x.id), d = dlOf(x.id), v = inst ? verOf(x.id) : x.v, p = profile();
-  const conf = [...new Set(x.conflicts.concat(MODS.filter(o => o.conflicts.includes(x.id)).map(o => o.id)))];
-  const usedBy = MODS.filter(o => o.deps.includes(x.id) && isInst(o.id));
-  const needN = x.deps.length + conf.length;
-  const row = id => `<button class="row linkbtn" style="text-decoration:none;color:var(--text)" data-act="openmod" data-id="${id}">${icon(MOD[id], 's')}${esc(MOD[id].name)}</button>`;
+  const needN = x.deps.length;
   const main = d ? modAction(x) : !inst ? `<button class="btn strong lg" data-act="install" data-id="${x.id}" ${S.mock === 'offline' ? 'disabled' : ''}>Install<span style="font-weight:400;opacity:.75">${size(x.size)}</span></button>`
     : st.problem === 'missing' ? modAction(x) : hasUpdate(x.id) ? `<button class="btn upd lg" data-act="update" data-id="${x.id}">Update to ${x.v}</button>`
     : x.local ? `<button class="btn line lg" data-act="noop">${I('file')}Replace the file</button>` : '';
@@ -1208,10 +1306,7 @@ function pMod() {
   } else if (tab === 'new') {
     h += notesFor(x.id).map(([nv, when, lines]) => `<div class="ver"><div class="h"><b>${nv}</b><span class="faint">${when}</span>${inst && v === nv ? `<span class="badge ok">${multi() ? 'in ' + esc(p.name) : 'installed'}</span>` : ''}</div>${lines.length ? `<ul>${lines.map(l => `<li>${esc(l)}</li>`).join('')}</ul>` : '<p class="faint">The author gave no notes for this version.</p>'}</div>`).join('') + `<p class="faint">The notes come from the mod's release page.</p>`;
   } else {
-    const depRow = id => { const o = MOD[id]; const s = !isInst(id) ? ['Not installed', `<button class="btn sm" data-act="install" data-id="${id}">Install</button>`] : !isOn(id) ? ['Off', `<button class="btn sm line" data-act="turnon" data-id="${id}">Turn on</button>`] : ['On', `<span class="st-on" style="height:auto">${I('check')}</span>`]; return `<div class="kv">${row(id)}<span class="end">${dlOf(id) ? modAction(o) : s[0] + ' ' + s[1]}</span></div>`; };
-    h += `<div><h3>Needs these mods</h3>${x.deps.length ? x.deps.map(depRow).join('') : '<p>Nothing listed.</p>'}</div>`;
-    if (conf.length) h += `<div><h3>Does not work together with</h3>${conf.map(id => `<div class="kv">${row(id)}<span class="end">${isOn(id) ? 'On' : isInst(id) ? 'Off' : 'Not installed'}</span></div>`).join('')}<p class="faint" style="margin-top:6px">The authors marked these mods as not compatible. Use one of them at a time.</p></div>`;
-    if (usedBy.length) h += `<div><h3>Your mods that need this one</h3>${usedBy.map(o => `<div class="kv">${row(o.id)}</div>`).join('')}</div>`;
+    h += dependencyTree(x, false);
   }
   return h + '</div>';
 }
@@ -1425,7 +1520,7 @@ function vMenu() {
 function vLayer() {
   let h = S.mock === 'first' ? vFirst() : '';
   const o = S.overlay;
-  if (o) h += { palette: vPalette, import: vImport, packupdate: vPackUpdate, newprofile: vNewProfile, share: vShare, trouble: vTrouble, confirm: vConfirm, drop: vDrop, rename: vRename }[o.kind]();
+  if (o) h += { storage: vStorage, graph: vGraph, palette: vPalette, import: vImport, packupdate: vPackUpdate, newprofile: vNewProfile, share: vShare, trouble: vTrouble, confirm: vConfirm, drop: vDrop, rename: vRename }[o.kind]();
   if (S.dlpop) h += vDlPop();
   if (S.menu) h += vMenu();
   if (S.toasts.length) h += `<div class="toasts">${S.toasts.map(t => `<div class="toast"><span>${esc(t.text)}</span>${t.action ? `<button data-act="toast" data-id="${t.id}">${esc(t.action)}</button>` : ''}<button class="x" data-act="toastclose" data-id="${t.id}" title="Close">${I('x')}</button></div>`).join('')}</div>`;
@@ -1480,6 +1575,15 @@ const ACT = {
   profmore(el) { openMenu(el, profileItems(el.dataset.id)); },
   play() { if (S.running) return; S.running = true; toast(`Starting Nuclear Option with ${onCount()} mods`, null, null, 4000); },
   playmenu(el) { openMenu(el, [{ label: 'Play without mods', ic: 'play', fn: () => { S.running = true; toast('Starting Nuclear Option without mods. Your profile stays as it is.', null, null, 4000); } }, '-', { label: 'Open the game folder', ic: 'folder', fn: ACT.noop }, { label: 'Open the mod log', ic: 'file', fn: ACT.noop }]); },
+  storage() { S.overlay = { kind: 'storage' }; },
+  inspectMod(el) { S.overlay = null; ACT.openmod(el); },
+  graph() { S.overlay = { kind: 'graph', id: S.panel.id, history: [] }; },
+  followNode(el) {
+    const o = S.overlay;
+    (o.history ||= []).push(o.id || S.panel?.id || 'blueprinter');
+    o.id = el.dataset.id;
+  },
+  graphBack() { S.overlay.id = S.overlay.history.pop(); },
   openmod(el) { S.panel = { kind: 'mod', id: el.dataset.id, tab: 'about' }; if (S.overlay && S.overlay.kind === 'trouble') S.overlay = null; },
   opensrv(el) { if (!S.panel || S.panel.id !== el.dataset.id) { S.srv.mode = null; S.srv.pw = ''; } S.panel = { kind: 'server', id: el.dataset.id }; },
   closepanel() { S.panel = null; },
@@ -1591,7 +1695,13 @@ const ACT = {
   ovset(el) { const id = setPid(); (S.set.ov[id] = S.set.ov[id] || {})[el.dataset.key] = VAL[el.dataset.key]; },
   ovclear() { const o = S.set.ov[setPid()] || {}; Object.keys(o).forEach(k => { if (!SETTINGS.find(s => s.key === k).profileOnly) delete o[k]; }); },
   ovreset(el) { delete S.set.ov[setPid()][el.dataset.key]; },
-  closeoverlay() { if (S.trouble && S.trouble.phase === 'nomod') S.trouble = null; if (S.trouble && S.trouble.phase === 'found') { const id = S.trouble.found; S.trouble = null; toast(`${MOD[id].name} stays off`); } S.overlay = null; },
+  closeoverlay() {
+    if (S.overlay?.kind === 'storage') S._focus = 'library-space';
+    if (S.overlay?.kind === 'graph') S._focus = 'expand-graph';
+    if (S.trouble && S.trouble.phase === 'nomod') S.trouble = null;
+    if (S.trouble && S.trouble.phase === 'found') { const id = S.trouble.found; S.trouble = null; toast(`${MOD[id].name} stays off`); }
+    S.overlay = null;
+  },
   oset(el) { const { k, v } = el.dataset; S.overlay[k] = v === 'toggle' ? !S.overlay[k] : v; },
   doimport() {
     const P = PACK_IMPORT, o = S.overlay, rows = importRows(o), last = () => S.downloads[S.downloads.length - 1];
@@ -1756,13 +1866,19 @@ document.addEventListener('keydown', e => {
   const typing = /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName), ctrl = e.ctrlKey || e.metaKey, k = e.key;
   let hit = true;
   if (k === 'Enter' && !ctrl && e.target.matches && e.target.matches('[tabindex][data-act]')) { e.preventDefault(); e.target.click(); return; }
+  if (['graph', 'storage'].includes(S.overlay?.kind) && k === 'Tab') {
+    const buttons = [...document.querySelectorAll('.dlg button:not(:disabled)')];
+    const edge = e.shiftKey ? buttons[0] : buttons.at(-1);
+    if (e.target === edge) { e.preventDefault(); (e.shiftKey ? buttons.at(-1) : buttons[0]).focus(); }
+    return;
+  }
   if (S.overlay && S.overlay.kind === 'palette' && ['ArrowDown', 'ArrowUp', 'Enter'].includes(k)) {
     const n = (S.pal.items || []).length;
     if (k === 'Enter') { const it = S.pal.items[S.pal.idx]; S.overlay = null; if (it) (ctrl && it.alt ? it.alt : it.fn)(); }
     else if (n) S.pal.idx = (S.pal.idx + (k === 'ArrowDown' ? 1 : n - 1)) % n;
   }
   else if (ctrl && k.toLowerCase() === 'k') S.overlay && S.overlay.kind === 'palette' ? S.overlay = null : ACT.palette();
-  else if (k === 'Escape') { if (S.menu || S.dlpop) { S.menu = null; S.dlpop = false; } else if (S.overlay) S.overlay = null; else if (typing && e.target.value) { setPath(e.target.dataset.in, ''); } else if (S.panel) S.panel = null; else if (S.lib.sel.size) S.lib.sel.clear(); else hit = false; }
+  else if (k === 'Escape') { if (S.menu || S.dlpop) { S.menu = null; S.dlpop = false; } else if (['graph', 'storage'].includes(S.overlay?.kind)) ACT.closeoverlay(); else if (S.overlay) S.overlay = null; else if (typing && e.target.value) { setPath(e.target.dataset.in, ''); } else if (S.panel) S.panel = null; else if (S.lib.sel.size) S.lib.sel.clear(); else hit = false; }
   else if (k === 'Enter' && !ctrl && !e.shiftKey && !e.altKey && S.overlay && ['import', 'newprofile', 'share', 'rename', 'packupdate'].includes(S.overlay.kind) && !(e.target.closest && e.target.closest('button'))) {
     // Enter confirms a dialog, also from a text field. Never in the danger zone.
     e.preventDefault(); const b = $('.dlg-f .btn.strong'); if (b && !b.disabled) b.click(); return;
