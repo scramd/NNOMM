@@ -102,6 +102,7 @@ The Library lists every mod on your computer, with its switch for the profile yo
 - **Switch:** turns the mod on or off in this profile. A mod that is off has a grey name.
 - **New mods:** a mod that you just added has a **New** tag beside its name for a minute, or until you click or use it, so you can find it. When mods come into an empty Library, or into a new profile from a modpack, they are all new, and none stand out.
 - **Mods that still download** are in the list already, grayed, in the place they will have. Each row fills in when its download finishes.
+- **Library storage** opens a map of installed files. Larger rectangles use more space. Select a mod for details, or choose **more mods** to see smaller files. **Back** returns to the previous group. Each installed version counts once across profiles, even when it is off. The total excludes missing files, unused older versions, partial downloads and copies in the game folder.
 - **Columns:** name, version, source (Registry, Modpack or Local file), size, release date. Click a column heading to sort.
 - **Quick filters** on top: All, On, Off, Updates, Local files, Problems. Each shows how many mods it has.
 - **Filter by name:** type to find a mod.
@@ -143,7 +144,7 @@ Click a mod in Browse or in the Library to open its panel. Press Esc to close it
   - **Uninstall**.
 - **Readme:** the readme from the mod's page on GitHub, often a better guide than the short description: features, setup, keys, screenshots and moving pictures (GIFs). Click a picture to open it, or its link, in your browser. Sections that are closed on GitHub ("Screenshot", "Details") open with a click. A GIF moves only while you can see it, and not while the game runs or NNOMM is minimised; with **Reduce motion** on, it stands still until you click it. Badges (the small status labels) are left out.
 - **What's new:** the release notes from the mod's release page. Your version is marked.
-- **Needs:** the mods that this mod needs, the mods that need it, and the mods it does not work together with.
+- **Needs** shows requirements, installed mods that depend on this mod, and conflicts. The number on the tab counts direct requirements. Choose **Expand** to follow links. For example, select Blueprinter to see other aircraft that use it. **Back** retraces your steps. **Open details** takes you to the selected mod.
 
 ## Updates
 

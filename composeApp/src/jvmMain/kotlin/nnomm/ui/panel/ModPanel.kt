@@ -72,16 +72,6 @@ fun ModPanel(ref: PanelRef) {
     val version = verOf(state, mod.id) ?: latest?.version.orEmpty()
     val multi = state.settings.bool("showProfiles") && state.profiles.size > 1
     val profile = state.profile()
-    val dependencies = latest?.dependencies.orEmpty().map { it.id }
-    val conflicts =
-        (latest?.incompatibilities.orEmpty().map { it.id } +
-                state.catalog
-                    .filter {
-                        it.newestRelease?.incompatibilities?.any { other -> other.id == mod.id } ==
-                            true
-                    }
-                    .map { it.id })
-            .distinct()
     fun openPanel(id: String, nextTab: PanelTab = PanelTab.About) {
         model.ui.openMod(id, nextTab)
     }
@@ -264,7 +254,7 @@ fun ModPanel(ref: PanelRef) {
             }
         }
         if (mod.localFile == null) {
-            val count = dependencies.size + conflicts.size
+            val count = state.directDependencies(mod.id).size
             PanelTabBar(
                 listOf(
                     "About",
@@ -495,75 +485,7 @@ fun ModPanel(ref: PanelRef) {
                         }
                         Paragraph("The notes come from the mod's release page.", c.text3)
                     }
-                    PanelTab.Needs -> {
-                        Column {
-                            Heading("Needs these mods")
-                            if (dependencies.isEmpty()) Paragraph("Nothing listed.")
-                            dependencies.forEach { id ->
-                                RelatedRow(state, id, ::openPanel) {
-                                    val action = modAction(state, id)
-                                    if (action.percent != null)
-                                        DownloadPill(action.percent!! / 100f, action.label)
-                                    else {
-                                        Label(
-                                            if (id !in state.installed) "Not installed"
-                                            else if (isOn(state, id)) "On" else "Off",
-                                            color = c.text2,
-                                            size = 12f,
-                                        )
-                                        when {
-                                            id !in state.installed ->
-                                                Button(
-                                                    "Install",
-                                                    { model.store.install(id) },
-                                                    size = ControlSize.Small,
-                                                    enabled = !action.disabled,
-                                                )
-                                            !isOn(state, id) ->
-                                                Button(
-                                                    "Turn on",
-                                                    { model.store.setOn(listOf(id), true) },
-                                                    kind = ButtonKind.Line,
-                                                    size = ControlSize.Small,
-                                                )
-                                            else -> Icon(NnIcons.check, color = c.on)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if (conflicts.isNotEmpty())
-                            Column {
-                                Heading("Does not work together with")
-                                conflicts.forEach { id ->
-                                    RelatedRow(state, id, ::openPanel) {
-                                        Label(
-                                            if (isOn(state, id)) "On"
-                                            else if (id in state.installed) "Off"
-                                            else "Not installed",
-                                            color = c.text2,
-                                            size = 12f,
-                                        )
-                                    }
-                                }
-                                Paragraph(
-                                    "The authors marked these mods as not compatible. Use one of them at a time.",
-                                    c.text3,
-                                )
-                            }
-                        val usedBy =
-                            state.catalog.filter {
-                                it.id in state.installed &&
-                                    it.newestRelease?.dependencies?.any { dep ->
-                                        dep.id == mod.id
-                                    } == true
-                            }
-                        if (usedBy.isNotEmpty())
-                            Column {
-                                Heading("Your mods that need this one")
-                                usedBy.forEach { RelatedRow(state, it.id, ::openPanel) {} }
-                            }
-                    }
+                    PanelTab.Needs -> DependencyTree(state, mod.id)
                 }
             }
             VerticalScrollbar(
@@ -571,27 +493,6 @@ fun ModPanel(ref: PanelRef) {
                 Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
             )
         }
-    }
-}
-
-@Composable
-private fun RelatedRow(
-    state: AppState,
-    id: String,
-    open: (String, PanelTab) -> Unit,
-    end: @Composable RowScope.() -> Unit,
-) {
-    val mod = state.catalog.firstOrNull { it.id == id } ?: return
-    Kv {
-        Row(
-            Modifier.weight(1f),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            ModTile(mod.id, mod.name, mod.demoPicture, TileSize.Small, imageUrl = mod.imageUrl)
-            LinkButton(mod.name, { open(id, PanelTab.About) })
-        }
-        end()
     }
 }
 

@@ -27,6 +27,7 @@ data class ShotSpec(
 object Shots {
     val registry =
         mutableListOf<ShotSpec>().apply {
+            addAll(libraryShots.map { it.spec() })
             addAll(mockShots.map { it.spec() })
             addAll(followupShots.map { it.spec() })
             addAll(featureShots.map { it.spec() })

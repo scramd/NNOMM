@@ -5,6 +5,8 @@ import nnomm.ui.palette.CommandPalette
 
 /** Shared registration for the native window and deterministic mock-address renders. */
 fun AppModel.registerDialogFactories() {
+    overlayFactories["storage"] = ::LibraryStorage
+    overlayFactories["graph"] = { nnomm.ui.panel.DependencyGraph(requireNotNull(it.ui.panel).modId) }
     overlayFactories["palette"] = ::CommandPalette
     overlayFactories["import"] = ::ImportDialog
     overlayFactories["packupdate"] = ::PackUpdateDialog

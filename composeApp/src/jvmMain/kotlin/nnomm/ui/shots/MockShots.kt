@@ -61,6 +61,19 @@ val mockShots =
         MockShot("37-browse-hide-tags", "page=browse&tags=HUD&hide=Map,Multiplayer", 1328, 792),
     )
 
+val libraryShots = listOf("dark", "light").flatMap { theme ->
+    listOf(1360, 760).flatMap { width ->
+        listOf(
+            "storage" to "overlay=storage",
+            "graph" to "panel=mod:harrier-kai&tab=needs&overlay=graph",
+            "conflict" to "panel=mod:spectator&tab=needs",
+            "needs" to "panel=mod:blueprinter&tab=needs",
+        ).map { (name, query) ->
+            MockShot("library-$name-$theme-$width", "page=library&theme=$theme&$query", width, 860)
+        }
+    }
+}
+
 val followupShots = listOf("dark", "light").flatMap { theme ->
         listOf(1328, 728).flatMap { width ->
             val size = if (width == 1328) "wide" else "narrow"

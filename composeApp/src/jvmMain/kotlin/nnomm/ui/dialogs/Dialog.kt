@@ -41,11 +41,14 @@ internal fun Dialog(
     onEnter: (() -> Unit)? = null,
     leftFooter: @Composable RowScope.() -> Unit = {},
     footer: @Composable RowScope.() -> Unit,
+    headerClose: Boolean = false,
+    showFooter: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     if (!open) return
     val c = LocalNnTheme.current.colors
     val focus = remember { FocusRequester() }
+    val closeFocus = remember { FocusRequester() }
     val manager = LocalFocusManager.current
     val model = LocalOptionalApp.current
     val enter by rememberUpdatedState(onEnter)
@@ -96,7 +99,12 @@ internal fun Dialog(
                 .border(1.dp, c.line2, RoundedCornerShape(11.dp))
                 .pointerInput(Unit) { detectTapGestures {} }
         ) {
-            Label(
+            if (headerClose) {
+                Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Label(title, Modifier.weight(1f), size = 17f, weight = 650, width = 110f)
+                    IconButton(NnIcons.x, "Close (Esc)", onDismiss, Modifier.focusRequester(closeFocus))
+                }
+            } else Label(
                 title,
                 Modifier.padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 4.dp)
                     .heightIn(min = 24.dp),
@@ -106,7 +114,7 @@ internal fun Dialog(
             )
             subtitle?.let { Label(it, Modifier.padding(horizontal = 18.dp).heightIn(min = 18.2.dp), color = c.text2) }
             Column(
-                Modifier.heightIn(max = (available - 150.dp).coerceAtLeast(0.dp))
+                Modifier.heightIn(max = (available - (if (showFooter) 150.dp else 56.dp)).coerceAtLeast(0.dp))
                     .verticalScroll(rememberScrollState())
                     .padding(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -118,40 +126,43 @@ internal fun Dialog(
                     content()
                 }
             }
-            Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
-            CompositionLocalProvider(LocalDialogAutofocus provides initialFocus) {
-                Layout(
-                    modifier =
-                        Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp),
-                    content = {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            content = leftFooter,
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), content = footer)
-                    },
-                ) { children, constraints ->
-                    val loose = constraints.copy(minWidth = 0, minHeight = 0)
-                    val left = children[0].measure(loose)
-                    val right = children[1].measure(loose)
-                    val gap = 8.dp.roundToPx()
-                    val wraps =
-                        left.width > 0 && left.width + gap + right.width > constraints.maxWidth
-                    val height =
-                        if (wraps) left.height + gap + right.height
-                        else maxOf(left.height, right.height)
-                    layout(constraints.maxWidth, height) {
-                        left.placeRelative(0, 0)
-                        right.placeRelative(
-                            constraints.maxWidth - right.width,
-                            if (wraps) left.height + gap else 0,
-                        )
+            if (showFooter) {
+                Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
+                CompositionLocalProvider(LocalDialogAutofocus provides initialFocus) {
+                    Layout(
+                        modifier =
+                            Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp),
+                        content = {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                content = leftFooter,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), content = footer)
+                        },
+                    ) { children, constraints ->
+                        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+                        val left = children[0].measure(loose)
+                        val right = children[1].measure(loose)
+                        val gap = 8.dp.roundToPx()
+                        val wraps =
+                            left.width > 0 && left.width + gap + right.width > constraints.maxWidth
+                        val height =
+                            if (wraps) left.height + gap + right.height
+                            else maxOf(left.height, right.height)
+                        layout(constraints.maxWidth, height) {
+                            left.placeRelative(0, 0)
+                            right.placeRelative(
+                                constraints.maxWidth - right.width,
+                                if (wraps) left.height + gap else 0,
+                            )
+                        }
                     }
                 }
             }
         }
+        // The dialog controls exist only after BoxWithConstraints has composed its content.
+        LaunchedEffect(Unit) { (initialFocus ?: if (headerClose) closeFocus else focus).requestFocus() }
     }
-    LaunchedEffect(Unit) { (initialFocus ?: focus).requestFocus() }
 }
 
 /** The mock option cards have a 56 dp minimum target and keep their title in primary ink. */

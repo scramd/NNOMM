@@ -133,6 +133,7 @@ class AppModel(
     /** [profileId] is the profile a profile dialog acts on; null means the profile in use. */
     fun openOverlay(kind: String, profileId: String? = null) {
         if (!store.state.value.firstStart.complete && kind != "first") return
+        if (kind == "graph" && ui.panel == null) return
         ui.overlayProfileId = profileId
         val layer = overlayFactories[kind]?.invoke(this) ?: return
         if (kind == "palette") {
