@@ -47,7 +47,7 @@ interface ReadmeSource {
 
 /**
  * Progress is 0..100, or -1 while the total is unknown; coroutine cancellation must abort transfer
- * and discard partial data.
+ * without publishing a file. Verified downloads may keep partial bytes for a later retry.
  */
 interface Downloader {
     suspend fun download(

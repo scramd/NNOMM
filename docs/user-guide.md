@@ -263,7 +263,9 @@ Downloads appear in the sidebar above the Play box. They never block the window:
 
 - A failed download shows **Failed**, with two small buttons: **Try again** (the circle arrow) and **Remove from the list** (the cross).
 - The cross beside a running download cancels it.
-- NNOMM checks each download from the registry before it uses it.
+- If the connection drops, NNOMM retries automatically. After you cancel or close NNOMM, start the same download again to continue.
+- NNOMM reuses saved data when the server confirms the file is unchanged and the registry provides a checksum. Otherwise it starts over. It checks the complete file against the checksum before installation.
+- At startup, NNOMM removes partial downloads more than seven days old.
 
 ## Undo
 

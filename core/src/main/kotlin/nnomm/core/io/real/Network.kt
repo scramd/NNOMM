@@ -452,44 +452,7 @@ class RealDownloader(private val client: HttpClient, private val home: Path) : D
                                 "download"
                             }
                     val path = safe(dir, name)
-                    var lastPercent = -2
-                    retryTransfer {
-                        client
-                            .prepareGet(checkedUrl(url)) {
-                                timeout {
-                                    requestTimeoutMillis = HttpTimeoutConfig.INFINITE_TIMEOUT_MS
-                                }
-                            }
-                            .execute { response ->
-                                val channel = response.bodyAsChannel()
-                                val total = response.headers["Content-Length"]?.toLongOrNull()
-                                var received = 0L
-                                Files.newOutputStream(path).use { out ->
-                                    val buffer = ByteArray(65536)
-                                    while (true) {
-                                        ensureActive()
-                                        val n = channel.readAvailable(buffer)
-                                        if (n < 0) break
-                                        out.write(buffer, 0, n)
-                                        received += n
-                                        val percent =
-                                            if (total != null && total > 0)
-                                                (received * 100 / total).toInt().coerceIn(0, 99)
-                                            else -1
-                                        if (percent != lastPercent) {
-                                            lastPercent = percent
-                                            progress(percent)
-                                        }
-                                    }
-                                }
-                            }
-                    }
-                    normalizedHash(version.hash)?.let { expected ->
-                        require(expected.matches(Regex("[0-9a-f]{64}"))) {
-                            "Invalid SHA-256 for ${mod.name}"
-                        }
-                        require(digest(path) == expected) { "SHA-256 mismatch for ${mod.name}" }
-                    }
+                    client.transfer(home, path, checkedUrl(url), normalizedHash(version.hash), mod.name, progress)
                     ensureActive()
                     progress(100)
                     DownloadedFile(
@@ -538,18 +501,4 @@ internal suspend fun HttpResponse.boundedBytes(limit: Int): ByteArray {
         bytes.write(buffer, 0, n)
     }
     return bytes.toByteArray()
-}
-
-private suspend fun retryTransfer(block: suspend () -> Unit) {
-    repeat(3) { attempt ->
-        try {
-            block()
-            return
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (e is ClientRequestException || attempt == 2) throw e
-            delay(250L * (attempt + 1))
-        }
-    }
 }

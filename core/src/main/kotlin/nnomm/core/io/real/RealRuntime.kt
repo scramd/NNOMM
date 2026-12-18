@@ -61,6 +61,7 @@ private constructor(
                 NnommLog.file = home.resolve("nnomm.log")
                 try {
                     cleanHomePreparation(home)
+                    runCatching { expireDownloads(home) }
                     recoverTransactions(
                         home.resolve("transactions"),
                         homeOnly = true,
