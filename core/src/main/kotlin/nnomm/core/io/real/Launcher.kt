@@ -41,12 +41,13 @@ private fun isGameToStop(p: ProcessHandle): Boolean {
             ?.equals("NuclearOption.exe", true) == true
 }
 
+private fun gameProcesses() = ProcessHandle.allProcesses().use { all -> all.filter(::isGameToStop).toList() }
+
 internal suspend fun stopGameProcesses(extra: ProcessHandle? = null, graceMs: Long = 10_000): Boolean =
+    stopTargets((gameProcesses() + listOfNotNull(extra)).distinctBy { it.pid() }.filter { it.isAlive }, graceMs)
+
+private suspend fun stopTargets(targets: List<ProcessHandle>, graceMs: Long): Boolean =
     withContext(Dispatchers.IO) {
-        val targets =
-            (ProcessHandle.allProcesses().use { all -> all.filter(::isGameToStop).toList() } + listOfNotNull(extra))
-                .distinctBy { it.pid() }
-                .filter { it.isAlive }
         val windows = System.getProperty("os.name").startsWith("Windows")
         targets.forEach { p ->
             if (windows) runCatching { ProcessBuilder("taskkill", "/PID", p.pid().toString()).start().waitFor() }
@@ -119,6 +120,7 @@ class RealGameLauncher(
     override val running = flow.asStateFlow()
     private val mutex = Mutex()
     private var launched: Process? = null
+    @Volatile private var observedGame: Pair<String, ProcessHandle>? = null
     private var pending = false
     // Folders whose failed restore was announced; a folder leaves the set when it restores.
     private val announcedRestoreFailures = mutableSetOf<String>()
@@ -208,6 +210,16 @@ class RealGameLauncher(
         restores.clear(game)
     }
 
+    /** A scoped stop may only reach the process observed for that launch. */
+    internal suspend fun stopForAgent(profile: String?, checkAccess: () -> Unit): Boolean {
+        val observed = observedGame
+        val process = if (profile == null) gameProcesses().singleOrNull() else
+            observed?.takeIf { it.first == profile }?.second
+        if (process == null || !process.isAlive || !running.value) return false
+        checkAccess()
+        return stopTargets(listOf(process), 10_000)
+    }
+
     override suspend fun stop(): Boolean {
         val stopped = stopGameProcesses(launched?.toHandle())
         mutex.withLock { if (!pending) flow.value = detect() || launched?.isAlive == true }
@@ -284,7 +296,12 @@ class RealGameLauncher(
                                 seen = detect()
                                 if (!seen) delay(500)
                             }
-                            if (seen) flow.value = true
+                            if (seen) {
+                                val process = if (fakeCommand != null) launched?.toHandle()
+                                    else gameProcesses().singleOrNull()
+                                if (!withoutMods && process != null) observedGame = state.profileId to process
+                                flow.value = true
+                            }
                             if (seen)
                                 while (
                                     detect() || (fakeCommand != null && launched?.isAlive == true)
@@ -300,6 +317,7 @@ class RealGameLauncher(
                                 )
                                     tryRestoreDoorstop()
                                 pending = false
+                                observedGame = null
                                 flow.value = false
                                 launched = null
                             }

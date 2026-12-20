@@ -209,6 +209,135 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
         diskAwait {}
     }
 
+    internal fun <T> agentAction(checkAccess: () -> Unit, action: () -> T): T =
+        synchronized(lock) {
+            check(!closing.get()) { "NNOMM is closing." }
+            checkAccess()
+            action()
+        }
+
+    internal suspend fun commitAgentBatch(
+        before: AppState,
+        next: AppState,
+        requested: Set<String>,
+        checkAccess: () -> Unit,
+        prepare: suspend () -> Unit,
+    ) = diskAwait {
+        fun validate() {
+            val current = state.value
+            checkAgentReady(current, before.profileId)
+            batchCheck(!applyPending && current.sameAgentInputs(before)) {
+                "The profile or Library changed. Read it again before retrying."
+            }
+            checkAccess()
+        }
+        agentAction(::validate) {}
+        prepare()
+        val plan = gamePlan(next)
+        val previous = gamePlan(before).versions
+        val deploy = plan.versions != previous || before.profileId != next.profileId
+        val folder = io.gameFolder as? nnomm.core.io.real.RealGameFolder
+        if (deploy) {
+            batchCheck(!io.gameFolder.recoveryPending) { "Finish recovery first." }
+            if (plan.versions.isNotEmpty()) {
+                val info = io.gameFolder.inspect(requireNotNull(plan.folder))
+                batchCheck(info.loaderPresent && info.loaderComplete && !info.loaderRecoveryPending) {
+                    "The mod loader needs attention in NNOMM."
+                }
+            }
+        }
+        batchCheck(folder?.gameRunningNow() != true) { "The game started during preparation." }
+        agentAction(::validate) {}
+        // Starting deployment commits the operation. Finish even if access ends during I/O.
+        // Do not publish profile edits before successful placement, or defer a failed apply.
+        try {
+            if (deploy) {
+                appliedPlan = null
+                io.gameFolder.apply(plan)
+                check(io.gameFolder.applySucceeded)
+            }
+            if (deploy || requested.any { it in plan.versions })
+                folder?.verifyAgentDeployment(plan, requested)
+            synchronized(lock) {
+                val current = state.value
+                check(current.profileId == before.profileId && current.sameAgentInputs(before))
+                change {
+                    it.copy(
+                        profileId = next.profileId,
+                        catalog = it.catalog + next.catalog.drop(before.catalog.size),
+                        installed = next.installed,
+                    )
+                }
+                if (deploy) appliedPlan = plan
+            }
+            io.persistence?.save(state.value)
+        } catch (e: Exception) {
+            throw AgentBatchError(
+                "Could not verify or save the change. Inspect NNOMM and deployed files before retrying.",
+                e,
+            )
+        }
+    }
+
+    internal suspend fun agentUninstall(before: AppState, id: String, checkAccess: () -> Unit) {
+        val keep = before.installed.filterKeys { it == id }
+        commitAgentBatch(before, before.copy(installed = before.installed - id), emptySet(), checkAccess) {
+            io.modStore.protect(setOf(id))
+            io.modStore.remove(listOf(id))
+        }
+        toast("Uninstalled ${before.mod(id).name} from all profiles", "Undo", ms = 8000,
+            undo = { restoreRemoved(listOf(id), keep) })
+    }
+
+    internal suspend fun agentLaunch(before: AppState, checkAccess: () -> Unit) {
+        fun validate() {
+            val s = state.value
+            batchCheck(s.profileId == before.profileId && s.sameAgentInputs(before) &&
+                !s.gameRunning && !s.deferredModChange && s.trouble == null &&
+                !s.gameIoPending && !io.launcher.running.value && !applyPending) {
+                "The game or profile changed before launch."
+            }
+            checkAccess()
+        }
+        agentAction(::validate) {
+            batchCheck(!state.value.gameStarting) { "Already starting." }
+            change { it.copy(gameStarting = true) }
+        }
+        try {
+            diskAwait {
+                agentAction(::validate) {}
+                val plan = gamePlan(before)
+                val folder = requireNotNull(plan.folder)
+                if (plan.versions.isNotEmpty()) {
+                    val game = io.gameFolder.inspect(folder)
+                    batchCheck(game.loaderPresent && game.loaderComplete && !game.loaderRecoveryPending) {
+                        "Check the mod loader before launching."
+                    }
+                }
+                agentAction(::validate) {}
+                if (plan != appliedPlan) {
+                    io.gameFolder.apply(plan)
+                    check(io.gameFolder.applySucceeded)
+                    appliedPlan = plan
+                }
+                agentAction(::validate) {}
+                io.gameFolder.setConsole(folder, before.settings.bool("console", before.profileId))
+                agentAction(::validate) {}
+                io.launcher.start(before, false)
+            }
+        } catch (e: Exception) {
+            change { it.copy(gameStarting = false) }
+            throw e
+        }
+        background {
+            delay(60000)
+            if (state.value.gameStarting && !state.value.gameRunning) {
+                change { it.copy(gameStarting = false) }
+                toast("Nuclear Option did not start. Try Play again.")
+            }
+        }
+    }
+
     suspend fun flush() {
         io.persistence?.save(state.value)
         io.settingsFile.write(state.value.settings)
@@ -897,20 +1026,22 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
         applyAndSave()
     }
 
+    @JvmOverloads
     fun newProfile(
         name: String = "",
         copyCurrent: Boolean =
             state.value.settings.general["newFrom"]?.content != "With all mods off",
         ownSettings: Boolean = state.value.settings.bool("ownSettings"),
+        activate: Boolean = true,
     ): String {
         val id = java.util.UUID.randomUUID().toString()
         val from = state.value.profileId
-        if (state.value.trouble != null) stopBrokenModTest()
+        if (activate && state.value.trouble != null) stopBrokenModTest()
         val p = Profile(id, uniqueProfileName(state.value, name.trim().ifEmpty { "New profile" }))
         change { s ->
             s.copy(
                 profiles = s.profiles + p,
-                profileId = id,
+                profileId = if (activate) id else s.profileId,
                 installed =
                     s.installed.mapValues { (_, m) ->
                         m.copy(
@@ -937,7 +1068,7 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
             )
         }
         toast("Made the profile ${shortName(p.name)}")
-        applyAndSave()
+        if (activate) applyAndSave() else saveSettings()
         return id
     }
 
@@ -1076,7 +1207,7 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                     )
             }
         }
-        applyAndSave()
+        if (wasInUse) applyAndSave() else saveSettings()
     }
 
     private fun saveSettings() {

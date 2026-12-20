@@ -58,6 +58,7 @@ private constructor(
                         throw e
                     }
                 HomeLocks.runtimeHomes.add(home.toRealPath())
+                nnomm.core.agent.clearStaleAgentSession(home)
                 NnommLog.file = home.resolve("nnomm.log")
                 try {
                     cleanHomePreparation(home)

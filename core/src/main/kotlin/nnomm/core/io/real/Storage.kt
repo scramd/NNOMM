@@ -137,6 +137,12 @@ internal data class PayloadProvenance(
     val payloadHashes: Map<String, String> = emptyMap(),
 )
 
+internal fun localModId(input: Path, hash: String): String =
+    "local-" +
+        input.nameWithoutExtension.lowercase().replace(Regex("[^a-z0-9_-]"), "-") +
+        "-" +
+        hash.take(8)
+
 class RealModStore(
     val home: Path,
     private val catalogStorePath: String? = null,
@@ -339,6 +345,20 @@ class RealModStore(
     override suspend fun hasVersion(id: String, version: String): Boolean =
         withContext(Dispatchers.IO) { version(id, version).isDirectory() }
 
+    /** A retry can reuse a previous transfer, but must never replace a shared version. */
+    internal fun matchesAgentPayload(id: String, version: String, file: DownloadedFile): Boolean {
+        val path = version(id, version)
+        val record = provenance(id, version).read() ?: return false
+        if (record.origin != file.origin || record.payloadHashes != hashPayload(path)) return false
+        return when (file.origin) {
+            PayloadOrigin.REGISTRY_DOWNLOAD ->
+                record.artifactHash != null && record.artifactHash == file.verifiedHash
+            PayloadOrigin.LOCAL_FILE ->
+                record.payloadHashes == mapOf(Path.of(file.path).name to file.verifiedHash)
+            else -> false
+        }
+    }
+
     override suspend fun put(id: String, version: String, file: DownloadedFile) =
         withContext(Dispatchers.IO) {
             mutex.withLock {
@@ -436,12 +456,7 @@ class RealModStore(
                 catalog().firstNotNullOfOrNull { mod ->
                     mod.versions.firstOrNull { normalizedHash(it.hash) == hash }?.let { mod to it }
                 }
-            val id =
-                match?.first?.id
-                    ?: "local-" +
-                        input.nameWithoutExtension.lowercase().replace(Regex("[^a-z0-9_-]"), "-") +
-                        "-" +
-                        hash.take(8)
+            val id = match?.first?.id ?: localModId(input, hash)
             val v = match?.second?.version ?: hash.take(12)
             val mod =
                 match?.first

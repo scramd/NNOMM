@@ -182,6 +182,26 @@ class RealGameFolder(
     private fun record(game: Path) =
         JsonFile(safe(game, "BepInEx/plugins/.nnomm-state.json"), Placement.serializer(), notice)
 
+    /** A download can outlast the launcher's last poll. Check again before committing. */
+    internal fun gameRunningNow() = running()
+
+    /** Check the manager's actual placements and read the changed DLLs back from the game. */
+    internal suspend fun verifyAgentDeployment(plan: GamePlan, changed: Set<String>) = guarded {
+        val game = root(requireNotNull(plan.folder))
+        val placement = checkNotNull(record(game).read())
+        check(placement.profileId == plan.profileId)
+        check(placement.entries.values.associate { it.id to it.version } == plan.versions)
+        for ((name, mod) in placement.entries) {
+            if (mod.id !in changed) continue
+            val dest = safe(game, "BepInEx/plugins/$name")
+            for ((file, hash) in store.hashes(mod.id, mod.version)) {
+                if (!file.endsWith(".dll", ignoreCase = true)) continue
+                val dll = if (mod.loose && dest.isRegularFile()) dest else safe(dest, file)
+                check(digest(dll) == hash) { "A deployed DLL differs from its stored copy." }
+            }
+        }
+    }
+
     override suspend fun find(settings: SettingsValues) = findGameFolder(settings)
 
     override suspend fun inspect(folder: String): GameInfo =
