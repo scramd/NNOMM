@@ -53,6 +53,9 @@ fun SettingsPage() {
     val profile = profiles.firstOrNull { it.id == view.profileId } ?: state.profile()
     val personal = showProfiles && view.scope == "profile" && profiles.any { it.id == view.profileId }
     val query = view.query.trim().lowercase()
+    val showAgent = !personal && query.isEmpty() && view.category == "agent"
+    val agentResult = !personal && query.isNotEmpty() &&
+        "agent access temporary permissions presets".contains(query)
     fun ownCount(id: String) = state.settings.overrides[id].orEmpty().keys.count { key ->
         playerSettings.any { it.key == key && !it.profileOnly }
     }
@@ -74,7 +77,7 @@ fun SettingsPage() {
             FlowRow(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Label("Settings", size = 20f, weight = 650, width = 112f)
-                if (showProfiles) {
+                if (showProfiles && !showAgent) {
                     SegmentedControl(listOf("All profiles"), if (personal) -1 else 0,
                         { view.scope = "all" })
                     val choices = (if (personal) emptyList() else listOf("One profile")) + profiles.map {
@@ -92,7 +95,7 @@ fun SettingsPage() {
                 SettingField(view.query, { view.query = it }, Modifier.width(230.dp), "Search settings", focus, NnIcons.search)
             }
             Row(Modifier.weight(1f)) {
-                Box(Modifier.width(if (narrow) 132.dp else sectionsWidth).fillMaxHeight()) {
+                Box(Modifier.width(if (narrow) 144.dp else sectionsWidth).fillMaxHeight()) {
                 Column(Modifier.fillMaxSize()
                     .verticalScroll(rememberScrollState()).padding(start = if (narrow) 8.dp else 12.dp, end = 6.dp, bottom = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -105,7 +108,13 @@ fun SettingsPage() {
                             if (count > 0) Button("Use the general settings", { model.store.ovclear(profile.id) }, Modifier.requiredWidth(150.dp), size = ControlSize.Small)
                         }
                     } else CATS.forEach { (key, title) ->
-                        if (key == "danger") Spacer(Modifier.height(10.dp))
+                        if (key == "danger") {
+                            SettingsCategory("Agent access", false, showAgent) {
+                                view.category = "agent"
+                                view.query = ""
+                            }
+                            Spacer(Modifier.height(10.dp))
+                        }
                         SettingsCategory(title, key == "danger", query.isEmpty() && view.category == key) {
                             view.category = key
                             view.query = ""
@@ -114,7 +123,7 @@ fun SettingsPage() {
                 }
                 if (!narrow) PaneEdge(Pane.SettingsSections, sectionsWidth)
                 }
-                key(view.category, personal) {
+                key(view.category, personal, showAgent) {
                     val scroll = rememberScrollState()
                     Box(Modifier.weight(1f).fillMaxHeight()) {
                         Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(start = 14.dp, end = 22.dp, bottom = 26.dp)) {
@@ -122,7 +131,12 @@ fun SettingsPage() {
                                 if (personal) Label("These settings can have their own value in ${profile.name}. A dot marks each one that has. All other settings are the same for every profile.",
                                     Modifier.widthIn(max = 434.dp).padding(top = 4.dp, bottom = 16.dp), color = colors.text2)
                                 else if (query.isNotEmpty() && rows.isNotEmpty()) Label("${rows.size} ${if (rows.size == 1) "setting" else "settings"} for \"${view.query.trim()}\"", color = colors.text2)
-                                if (rows.isEmpty() && query.isNotEmpty()) Column(Modifier.fillMaxWidth().padding(40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                if (showAgent) AgentSettings(model, state)
+                                if (agentResult) LinkButton("Agent access", {
+                                    view.category = "agent"
+                                    view.query = ""
+                                }, Modifier.padding(vertical = 8.dp))
+                                if (rows.isEmpty() && query.isNotEmpty() && !agentResult) Column(Modifier.fillMaxWidth().padding(40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                                     Label("No setting matches", size = 18f, weight = 650)
                                     Button("Clear the search", { view.query = "" }, Modifier.padding(top = 12.dp))
                                 }

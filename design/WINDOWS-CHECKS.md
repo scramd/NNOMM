@@ -213,6 +213,12 @@ count all store/recovery use. Linux choosers use Swing; Windows still uses FileK
 - Replace an incomplete owned loader with another BepInEx version. Play must keep
   its presence guard and must not add pinned-version files or announce installation.
 
+## Temporary agent access
+
+- The packaged launcher handles `agent` before single-instance activation. With the manager open on a sandbox, use the copied PowerShell commands. Check redirected JSON, standard input and exit status. The manager must stay in the background without any picker.
+- Set `NNOMM_TEST_CLIENT` to the built NNOMM.exe and run `gradlew.bat :core:test --tests nnomm.core.AgentBatchTest` to exercise that executable against an isolated session with a fake game folder. The test checks ten deployed files, rejection outside the grant and revocation.
+- Check the banner, permission presets, custom duration, copy and stop in both themes. Start a game only in the sandbox. A scoped stop must only affect the game process NNOMM observed for that launch.
+
 ## Closing loader regressions
 
 - After interrupted rollback restores a loader file, delete that file before restarting.

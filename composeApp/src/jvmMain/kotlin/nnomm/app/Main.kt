@@ -99,6 +99,12 @@ private fun restoreRequests(): kotlinx.coroutines.flow.StateFlow<*>? =
         .getOrNull()
 
 fun main(args: Array<String>) {
+    // Handle CLI calls before FileKit, Nucleus and the single-instance focus request.
+    if (args.firstOrNull() == "agent") {
+        kotlin.system.exitProcess(
+            nnomm.core.agent.agentCli(args.drop(1).toTypedArray(), settingsDirectory().toPath())
+        )
+    }
     System.setProperty("nucleus.app.id", "io.github.scramd.nnomm")
     System.setProperty("nucleus.app.name", "NNOMM")
     FileKit.init("NNOMM")
@@ -220,6 +226,7 @@ fun main(args: Array<String>) {
         val saveAndExit: () -> Unit = {
             if (!closing) {
                 closing = true
+                model?.agent?.close()
                 properties.setProperty("placement", state.placement.name)
                 nnomm.ui.kit.PaneWidths.save(properties)
                 if (state.placement == WindowPlacement.Floating) {

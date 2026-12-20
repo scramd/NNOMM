@@ -112,9 +112,11 @@ class DesktopPlatform : Platform, AutoCloseable {
     }
 
     override fun copyText(text: String) {
-        scope.launch {
-            Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(text), null)
-        }
+        scope.launch { copyAndConfirm(text) }
+    }
+
+    override suspend fun copyAndConfirm(text: String) = withContext(Dispatchers.IO) {
+        Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(text), null)
     }
 
     override fun close() {

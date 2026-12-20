@@ -7,6 +7,7 @@ import androidx.compose.ui.input.key.*
 import java.io.File
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import nnomm.core.agent.AgentAccess
 import nnomm.core.model.ActionKind
 import nnomm.core.model.UiAction
 import nnomm.core.store.AppStore
@@ -30,6 +31,8 @@ interface Platform {
     fun openUrl(url: String)
 
     fun copyText(text: String)
+
+    suspend fun copyAndConfirm(text: String) = copyText(text)
 }
 
 /**
@@ -43,6 +46,37 @@ class AppModel(
     val overlayFactories: MutableMap<String, (AppModel) -> Overlay> = mutableMapOf(),
 ) : AutoCloseable {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    val agent = AgentAccess(store)
+    internal var agentStatus = agent.status
+        private set
+
+    /** Render a session in the headless gallery without granting access. */
+    internal fun previewAgent(status: nnomm.core.agent.AgentStatus) {
+        check(isDemo)
+        agentStatus = MutableStateFlow(status)
+    }
+
+    internal fun startAgentAccess() {
+        val draft = ui.settings.agent
+        if (store.io.persistence == null || isDemo || draft.starting || agent.status.value.active) return
+        val minutes = draft.minutes ?: return
+        val profile = if (draft.allProfiles) null else draft.profileId
+        val permissions = draft.permissions
+        draft.starting = true
+        draft.error = null
+        scope.launch {
+            try {
+                agent.start(profile, permissions, minutes)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                draft.error = if (e is IllegalStateException || e is IllegalArgumentException)
+                    e.message else "Could not start agent access. Try again."
+            } finally {
+                draft.starting = false
+            }
+        }
+    }
 
     init {
         trackAddedMods()
@@ -91,6 +125,7 @@ class AppModel(
 
     override fun close() {
         scope.cancel()
+        agent.close()
         store.close()
     }
 
@@ -369,6 +404,7 @@ class AppModel(
     fun showServers() = store.state.value.settings.general["showServers"]?.content != "false"
 
     val ui = UiState().apply {
+        settings.agent.profileId = store.state.value.profileId
         page = startupPage(store.state.value.settings)
         onPageChanged = { store.setSetting("lastPage", kotlinx.serialization.json.JsonPrimitive(it.name)) }
     }

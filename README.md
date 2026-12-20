@@ -70,6 +70,20 @@ composeApp\build\compose\binaries\main\app\NNOMM\NNOMM.exe --demo
 
 The [user guide](docs/user-guide.md) explains every page, profiles, modpacks, settings and the keyboard.
 
+## Temporary agent access
+
+Open **Settings > Agent access**. Choose one profile or all profiles. Select a preset, adjust the permissions and choose a duration. Presets only change the checkboxes. **Test local mods** allows inspection, local DLL imports, switches and version changes. It leaves registry downloads, uninstall and game controls off.
+
+Select **Start temporary access** and **Copy agent instructions**. Paste the instructions into a local agent chat and give it a task separately. Leave NNOMM open. No MCP setup is needed.
+
+- Any program running under your account on this computer can use the grant while it is active. The copied text contains no credential. These controls apply only to NNOMM's interface. They cannot limit other access the agent already has.
+- The Library is shared. A new build can appear in every profile, but only the active, authorized profile gets the requested switches and versions. Only install mods you trust. They can run code when the game starts.
+- Creating profiles and uninstalling mods require **All profiles**. Creation leaves the new profile inactive. Deletion works only for inactive profiles other than Default. Switching profiles has its own permission.
+- Close the game before making changes. NNOMM rejects agent edits during play. Launch and stop are separate permissions. Stopping a game can discard unsaved progress. With one profile selected, NNOMM must have observed the game start with that profile.
+- Select **Stop access** in the banner to revoke access. Closing NNOMM or reaching the time limit also ends the session. A change already being applied can finish. Ending access does not undo changes.
+
+The same executable accepts `agent help --json` and `agent status --json` without opening a window. With `agent <command> --json --stdin`, send one UTF-8 JSON object on standard input. Help shows the available commands and examples. A batch can include local DLLs with their SHA-256 hashes, exact registry versions, and explicit switches. NNOMM checks the requested changes together, then verifies deployment. If a call times out or fails during deployment, inspect the Library and game folder before retrying.
+
 ## Using NNOMM beside NOMM
 
 NNOMM is a new version of [NOMM by Combat787](https://github.com/Combat787/NOMM), with a new interface. You can install both. NNOMM has its own settings folder and never changes NOMM's settings. NNOMM takes over the mods that NOMM installed, also the ones that NOMM turned off.

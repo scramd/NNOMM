@@ -61,6 +61,32 @@ val mockShots =
         MockShot("37-browse-hide-tags", "page=browse&tags=HUD&hide=Map,Multiplayer", 1328, 792),
     )
 
+val agentShots = listOf("dark", "light").flatMap { theme ->
+    listOf(1360, 760).flatMap { width ->
+        listOf("draft", "active").map { stage ->
+            MockShot("agent-$stage-$theme-$width", "page=settings&cat=agent&prof=friday&theme=$theme", width, 860,
+                seed = { model ->
+                    val permissions = nnomm.ui.settings.agentPresets.getValue("Test local mods")
+                    val draft = model.ui.settings.agent
+                    draft.profileId = "friday"
+                    draft.select(permissions)
+                    if (stage == "active") {
+                        model.previewAgent(nnomm.core.agent.AgentStatus(
+                            active = true,
+                            profileId = draft.profileId,
+                            permissions = permissions,
+                            remainingSeconds = 1485,
+                            activity = listOf("OK  status", "OK  help"),
+                        ))
+                    } else {
+                        // Show the enabled state of the button in the non-interactive render.
+                        model.isDemo = false
+                    }
+                })
+        }
+    }
+}
+
 val libraryShots = listOf("dark", "light").flatMap { theme ->
     listOf(1360, 760).flatMap { width ->
         listOf(

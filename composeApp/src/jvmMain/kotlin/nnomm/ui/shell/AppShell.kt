@@ -48,6 +48,7 @@ import nnomm.ui.library.LibraryPage
 import nnomm.ui.library.profileMenuItems
 import nnomm.ui.panel.ModPanel
 import nnomm.ui.settings.SettingsPage
+import nnomm.ui.settings.AgentBanner
 import nnomm.ui.theme.*
 
 @Composable
@@ -118,17 +119,20 @@ fun AppShell(model: AppModel) {
                 PaneWidths.fit(Pane.ModPanel, pageRoom - Pane.Sidebar.min)
             val sideWidth =
                 PaneWidths.fit(Pane.Sidebar, pageRoom - if (ui.panel != null) panelWidth else 0.dp)
-            Row(Modifier.fillMaxSize()) {
-                Box(Modifier.fillMaxHeight()) {
-                    Sidebar(model, narrow, sideWidth)
-                    if (!narrow) PaneEdge(Pane.Sidebar, sideWidth)
-                }
-                Box(Modifier.weight(1f).fillMaxHeight()) {
-                    Row(Modifier.fillMaxSize()) {
-                        Box(Modifier.weight(1f).fillMaxHeight()) { PageContent(ui.page) }
-                        if (!narrow) PanelHost(ui.panel, panelWidth, resizable = true)
+            Column(Modifier.fillMaxSize()) {
+                AgentBanner(model)
+                Row(Modifier.weight(1f).fillMaxWidth()) {
+                    Box(Modifier.fillMaxHeight()) {
+                        Sidebar(model, narrow, sideWidth)
+                        if (!narrow) PaneEdge(Pane.Sidebar, sideWidth)
                     }
-                    if (narrow) Box(Modifier.align(Alignment.CenterEnd)) { PanelHost(ui.panel, Pane.ModPanel.default, resizable = false) }
+                    Box(Modifier.weight(1f).fillMaxHeight()) {
+                        Row(Modifier.fillMaxSize()) {
+                            Box(Modifier.weight(1f).fillMaxHeight()) { PageContent(ui.page) }
+                            if (!narrow) PanelHost(ui.panel, panelWidth, resizable = true)
+                        }
+                        if (narrow) Box(Modifier.align(Alignment.CenterEnd)) { PanelHost(ui.panel, Pane.ModPanel.default, resizable = false) }
+                    }
                 }
             }
         }
