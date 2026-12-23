@@ -266,7 +266,7 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
         // Do not publish profile edits before successful placement, or defer a failed apply.
         try {
             if (deploy) {
-                appliedPlan = null
+                synchronized(lock) { appliedPlan = null }
                 io.gameFolder.apply(plan)
                 check(io.gameFolder.applySucceeded)
             }
@@ -329,10 +329,11 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                     }
                 }
                 agentAction(::validate) {}
-                if (plan != appliedPlan) {
+                if (plan != synchronized(lock) { appliedPlan }) {
+                    synchronized(lock) { appliedPlan = null }
                     io.gameFolder.apply(plan)
                     check(io.gameFolder.applySucceeded)
-                    appliedPlan = plan
+                    synchronized(lock) { appliedPlan = plan }
                 }
                 agentAction(::validate) {}
                 io.gameFolder.setConsole(folder, before.settings.bool("console", before.profileId))
@@ -453,6 +454,7 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
             io.persistence?.save(state.value)
             return
         }
+        synchronized(lock) { appliedPlan = null }
         val beforeInstall =
             if (
                 modAction &&
@@ -504,12 +506,12 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
             )
                 toast("Installed the mod loader BepInEx 5.4.23.4. Mods need it to run.")
         }
-        io.gameFolder.apply(gamePlan(snapshot))
+        val plan = gamePlan(snapshot)
+        io.gameFolder.apply(plan)
         if (io.gameFolder.applySucceeded) {
-            appliedPlan = resolvedPlan(snapshot)
+            synchronized(lock) { appliedPlan = plan }
             change { it.copy(deferredModChange = false) }
         } else {
-            appliedPlan = null
             error("Some changes are pending. Retry or take over existing mods before Play.")
         }
     }
@@ -534,12 +536,14 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
             }
             applyPending = true
             disk {
-                val installLoader =
+                val (installLoader, snapshot) =
                     synchronized(lock) {
                         applyPending = false
-                        queuedLoaderRequest.also { queuedLoaderRequest = false }
+                        // Folder contents are unknown until this apply ends; an Undo to the previous plan must queue again.
+                        appliedPlan = null
+                        val loader = queuedLoaderRequest.also { queuedLoaderRequest = false }
+                        loader to state.value
                     }
-                val snapshot = state.value
                 val updating = snapshot.game.folder != null && !snapshot.game.folderMissing &&
                     !snapshot.gameRunning && !io.launcher.running.value
                 val started = System.nanoTime()
@@ -1310,16 +1314,24 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
             var applying = !withoutMods
             try {
                 diskAwait {
-                    if (
-                        !withoutMods &&
-                            (resolvedPlan(state.value) != appliedPlan ||
-                                (onCount(state.value) > 0 &&
-                                    (state.value.game.loaderRecoveryPending ||
-                                        !state.value.game.loaderPresent ||
-                                        (!state.value.game.loaderComplete &&
-                                            state.value.game.loaderResumeAllowed))))
-                    )
-                        prepareGameFolder(state.value)
+                    val toApply =
+                        if (withoutMods) null
+                        else
+                            synchronized(lock) {
+                                val current = state.value
+                                val needsApply =
+                                    resolvedPlan(current) != appliedPlan ||
+                                        (onCount(current) > 0 &&
+                                            (current.game.loaderRecoveryPending ||
+                                                !current.game.loaderPresent ||
+                                                (!current.game.loaderComplete &&
+                                                    current.game.loaderResumeAllowed)))
+                                if (needsApply) {
+                                    appliedPlan = null
+                                    current
+                                } else null
+                            }
+                    if (toApply != null) prepareGameFolder(toApply)
                     applying = false
                     val current = state.value
                     current.game.folder?.let {

@@ -153,4 +153,45 @@ class LocalFileQueueTest {
             assertFalse(app.state.value.updatingGameFolder)
         }
     }
+
+    @Test
+    fun undoDuringInFlightReplacementReappliesPreviousVersion() = runTest {
+        val demo = Demo.io()
+        val seed = Demo.state().copy(game = GameInfo(folder = "/sandbox", loaderPresent = true))
+        val local = seed.installed.values.first { it.source == ModSource.LOCAL }
+        val appliedVersions = mutableListOf<String?>()
+        val blockSecondApply = CompletableDeferred<Unit>()
+        var applyCount = 0
+        val folder = object : GameFolder by demo.gameFolder {
+            override suspend fun apply(plan: GamePlan) {
+                applyCount++
+                if (applyCount == 2) blockSecondApply.await()
+                appliedVersions += plan.versions[local.id]
+            }
+        }
+        AppStore(seed, demo.copy(gameFolder = folder), backgroundScope).use { app ->
+            // Establish appliedPlan with v2 (apply #1)
+            app.replaceLocal(local.id, "/sandbox/v2.dll")
+            runCurrent()
+            val v2 = app.state.value.installed.getValue(local.id).defaultVersion
+            assertEquals(listOf<String?>(v2), appliedVersions)
+
+            // Replace with v3; apply #2 starts and pauses before appliedPlan updates
+            app.replaceLocal(local.id, "/sandbox/v3.dll")
+            runCurrent()
+            val v3 = app.state.value.installed.getValue(local.id).defaultVersion
+            assertNotEquals(v2, v3)
+            assertTrue(app.state.value.updatingGameFolder)
+
+            // Undo back to v2 while apply #2 (v3) is still in flight
+            app.undo()
+            assertEquals(v2, app.state.value.installed.getValue(local.id).defaultVersion)
+
+            // Finish apply #2; apply #3 must follow and restore v2 on disk
+            blockSecondApply.complete(Unit)
+            runCurrent()
+            assertEquals(listOf<String?>(v2, v3, v2), appliedVersions)
+            assertFalse(app.state.value.updatingGameFolder)
+        }
+    }
 }
