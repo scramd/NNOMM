@@ -46,6 +46,10 @@ class RightClickMenusTest {
             val registry = s.installed.keys.first { s.mod(it).localFile == null }
             assertTrue("Replace the file" in modItems(model, s, local).items().map { it.text })
             assertTrue("Replace the file" !in modItems(model, s, registry).items().map { it.text })
+            val request = nnomm.core.model.LocalFileChange(java.io.File("new.dll"), local)
+            val busy = s.copy(localChanges = listOf(request))
+            assertFalse(modItems(model, busy, local).item("Replace the file").enabled)
+            assertFalse(browseItems(model, busy, local).item("Replace the file").enabled)
         }
     }
 

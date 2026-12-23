@@ -343,6 +343,7 @@ class AppModel(
     }
 
     fun replaceLocal(id: String) {
+        if (store.state.value.replacing(id)) return
         scope.launch {
             platform
                 .chooseFiles("Replace the file", listOf("dll", "zip", "7z"), false)

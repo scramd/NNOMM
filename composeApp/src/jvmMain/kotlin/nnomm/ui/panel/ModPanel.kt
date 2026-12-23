@@ -123,6 +123,7 @@ fun ModPanel(ref: PanelRef) {
                         Button(
                             "Replace the file",
                             { model.replaceLocal(mod.id) },
+                            enabled = !state.replacing(mod.id),
                             kind = ButtonKind.Line,
                             size = ControlSize.Large,
                             icon = NnIcons.file,

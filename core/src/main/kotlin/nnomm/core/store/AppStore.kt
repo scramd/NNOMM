@@ -40,6 +40,8 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                     storeUsedBytes = 0,
                     installedBytesByMod = null,
                     gameStarting = false,
+                    localChanges = emptyList(),
+                    updatingGameFolder = false,
                 )
             }
             .distinctUntilChanged()
@@ -537,8 +539,13 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                         applyPending = false
                         queuedLoaderRequest.also { queuedLoaderRequest = false }
                     }
+                val snapshot = state.value
+                val updating = snapshot.game.folder != null && !snapshot.game.folderMissing &&
+                    !snapshot.gameRunning && !io.launcher.running.value
+                val started = System.nanoTime()
+                if (updating) change { it.copy(updatingGameFolder = true) }
                 try {
-                    prepareGameFolder(state.value, modAction = installLoader)
+                    prepareGameFolder(snapshot, modAction = installLoader)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -552,6 +559,10 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                         "Retry",
                         undo = { applyAndSave(force = true, allowLoader = installLoader) },
                     )
+                } finally {
+                    if (updating) change { it.copy(updatingGameFolder = false) }
+                    val elapsed = (System.nanoTime() - started) / 1_000_000
+                    if (elapsed >= 2000) io.logger.slow("Applying mod changes took $elapsed ms")
                 }
             }
         }
@@ -1767,23 +1778,46 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
         applyAndSave()
     }
 
+    private fun localChange(path: String, replaceId: String? = null, block: suspend () -> Unit) {
+        val request = LocalFileChange(java.io.File(path).absoluteFile.normalize(), replaceId)
+        val requested = System.nanoTime()
+        synchronized(lock) {
+            val s = state.value
+            if (closing.get()) return
+            if (replaceId != null && s.installed[replaceId]?.source != ModSource.LOCAL) return
+            if (request in s.localChanges || (replaceId != null && s.replacing(replaceId))) {
+                toast("Already processing this mod. Wait for it to finish before trying again.")
+                return
+            }
+            change { it.copy(localChanges = it.localChanges + request) }
+            disk {
+                val started = System.nanoTime()
+                try {
+                    block()
+                } finally {
+                    change { it.copy(localChanges = it.localChanges - request) }
+                    val finished = System.nanoTime()
+                    if (finished - requested >= 2_000_000_000L) {
+                        val action = if (replaceId == null) "add" else "replace"
+                        val queued = (started - requested) / 1_000_000
+                        val processed = (finished - started) / 1_000_000
+                        io.logger.slow("Local $action: queued $queued ms, processed $processed ms")
+                    }
+                }
+            }
+        }
+    }
+
     /**
      * Store a new payload under the existing identity and a separate version so Undo never
      * overwrites the previous file. Profile on/off switches remain unchanged.
      */
     fun replaceLocal(id: String, path: String) {
-        if (state.value.installed[id]?.source != ModSource.LOCAL) return
-        background {
-            val previous = state.value.installed[id] ?: return@background
+        localChange(path, id) {
+            val previous = state.value.installed[id] ?: return@localChange
             val oldMod = state.value.mod(id)
             val version = "local-" + java.util.UUID.randomUUID().toString()
-            diskAwait {
-                io.modStore.put(
-                    id,
-                    version,
-                    nnomm.core.io.DownloadedFile(path, PayloadOrigin.LOCAL_FILE),
-                )
-            }
+            io.modStore.put(id, version, DownloadedFile(path, PayloadOrigin.LOCAL_FILE))
             val filename = java.io.File(path).name
             change { s ->
                 val current = s.installed[id] ?: return@change s
@@ -1812,9 +1846,11 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                                 )),
                 )
             }
+            // Uninstall can remove the target while put is copying its files.
+            if (state.value.installed[id]?.defaultVersion != version) return@localChange
             io.modStore.protect(setOf(id))
             toast(
-                "Replaced ${oldMod.name}",
+                "Replaced ${oldMod.name} in your Library",
                 "Undo",
                 ms = 8000,
                 undo = {
@@ -1846,11 +1882,11 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
 
     fun addLocal(path: String) {
         val p = state.value.profileId
-        background {
-            val (mod, installed) = diskAwait { io.modStore.addLocal(path) }
+        localChange(path) {
+            val (mod, installed) = io.modStore.addLocal(path)
             if (mod.id in state.value.installed) {
                 toast("${mod.name} is already in your Library")
-                return@background
+                return@localChange
             }
             change {
                 it.copy(

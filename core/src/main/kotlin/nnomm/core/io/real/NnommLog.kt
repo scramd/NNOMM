@@ -12,9 +12,13 @@ import nnomm.core.io.Logger
 object NnommLog {
     @Volatile var file: Path? = null
 
-    val logger = Logger { action, error ->
-        java.util.logging.Logger.getLogger("nnomm.core").log(java.util.logging.Level.WARNING, action, error)
-        write(action, error)
+    val logger = object : Logger {
+        override fun error(action: String, error: Throwable) {
+            java.util.logging.Logger.getLogger("nnomm.core").log(java.util.logging.Level.WARNING, action, error)
+            write(action, error)
+        }
+
+        override fun slow(message: String) = write(message, null)
     }
 
     @Synchronized

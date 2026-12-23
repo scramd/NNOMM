@@ -28,6 +28,8 @@ object Shots {
     val registry =
         mutableListOf<ShotSpec>().apply {
             addAll(libraryShots.map { it.spec() })
+            addAll(localFileShots.map { it.spec() })
+            add(placementShot.spec())
             addAll(agentShots.map { it.spec() })
             addAll(mockShots.map { it.spec() })
             addAll(followupShots.map { it.spec() })

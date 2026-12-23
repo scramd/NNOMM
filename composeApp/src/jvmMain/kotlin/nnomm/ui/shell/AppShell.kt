@@ -142,6 +142,11 @@ fun AppShell(model: AppModel) {
 /** Place above the complete window, including its title bar. */
 @Composable
 fun AppLayers(model: AppModel) {
+    val progress by
+        remember(model) {
+            model.store.state.map { it.localChanges to it.updatingGameFolder }.distinctUntilChanged()
+        }.collectAsState(model.store.state.value.let { it.localChanges to it.updatingGameFolder })
+    val (localChanges, updating) = progress
     val toasts by
         remember(model) { model.store.state.map { it.toasts }.distinctUntilChanged() }
             .collectAsState(model.store.state.value.toasts)
@@ -173,7 +178,16 @@ fun AppLayers(model: AppModel) {
                         onClose = { ui.updateStatus = null },
                     )
                 }
-                toasts.takeLast(if (ui.updateStatus == null) 3 else 2).forEach { toast ->
+                val slots = if (ui.updateStatus == null) 3 else 2
+                val current = localChanges.firstOrNull()
+                val queued = if (updating) localChanges.size else localChanges.size - 1
+                val more = if (queued > 0) " (+$queued queued)" else ""
+                if (updating) Toast("Updating the game folder…$more")
+                else if (current != null) {
+                    val action = if (current.replaceId == null) "Adding" else "Replacing"
+                    Toast("$action ${shortName(current.file.name)}…$more")
+                }
+                toasts.takeLast(if (updating || current != null) slots - 1 else slots).forEach { toast ->
                     key(toast.id) {
                         var visible by remember { mutableStateOf(false) }
                         LaunchedEffect(Unit) { visible = true }

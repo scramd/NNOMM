@@ -235,6 +235,8 @@ interface PackSource {
 
 fun interface Logger {
     fun error(action: String, error: Throwable)
+
+    fun slow(message: String) {}
 }
 
 /** Fully resolved active payloads; unrelated UI/catalog state cannot affect placement. */

@@ -225,3 +225,8 @@ count all store/recovery use. Linux choosers use Swing; Windows still uses FileK
   Recovery must finish and Install Retry must work.
 - Replace `winhttp.dll` and delete the BepInEx detection DLL and another core DLL.
   Install must preserve the changed loader and add no pinned files, before and after restart.
+
+## Local DLL changes during storage scans
+
+- In a sandbox with a large mod store and recovery copies, open Settings > Storage. While the estimate is running, replace a local DLL and drop another DLL. Check that each action is acknowledged immediately and that the scan resumes after the changes. Verify the bytes in the sandbox plugins folder. There should be no file-in-use error during the swap.
+- Repeat a drop while it is pending. Check for one import and a notice about the duplicate. Confirm that a failed copy allows a retry, and that Undo restores the previous DLL. For slow operations check the queue, processing and game-folder timings in the sandbox log.

@@ -61,6 +61,35 @@ val mockShots =
         MockShot("37-browse-hide-tags", "page=browse&tags=HUD&hide=Map,Multiplayer", 1328, 792),
     )
 
+val localFileShots = listOf("dark", "light").flatMap { theme ->
+    listOf(1360, 760).map { width ->
+        MockShot(
+            "local-replace-$theme-$width",
+            "page=library&lf=local&panel=mod:local-testhud&theme=$theme",
+            width,
+            860,
+            initialState = {
+                it.copy(
+                    localChanges = listOf(
+                        nnomm.core.model.LocalFileChange(java.io.File("TestHUD.dll"), "local-testhud")
+                    )
+                )
+            },
+        )
+    }
+}
+
+val placementShot = MockShot(
+    "local-apply",
+    "page=library&lf=local&panel=mod:local-testhud",
+    initialState = {
+        it.copy(
+            updatingGameFolder = true,
+            localChanges = listOf(nnomm.core.model.LocalFileChange(java.io.File("Next.dll"))),
+        )
+    },
+)
+
 val agentShots = listOf("dark", "light").flatMap { theme ->
     listOf(1360, 760).flatMap { width ->
         listOf("draft", "active").map { stage ->

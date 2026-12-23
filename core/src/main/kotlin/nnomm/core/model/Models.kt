@@ -260,6 +260,8 @@ data class FirstStart(
     val existingOff: Int = 0,
 )
 
+data class LocalFileChange(val file: java.io.File, val replaceId: String? = null)
+
 data class AppState(
     val catalog: List<CatalogMod> = emptyList(),
     val connection: CatalogConnection = CatalogConnection(),
@@ -291,7 +293,11 @@ data class AppState(
     val storeUsedKb: Long? = null,
     val packSource: nnomm.core.io.PackSource? = null,
     val installedBytesByMod: Map<String, Long>? = null,
+    val localChanges: List<LocalFileChange> = emptyList(),
+    val updatingGameFolder: Boolean = false,
 ) {
+    fun replacing(id: String) = localChanges.any { it.replaceId == id }
+
     private val index by lazy { catalog.associateBy { it.id } }
     val reverseIncompatibilities by lazy {
         installed.keys
