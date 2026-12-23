@@ -146,11 +146,12 @@ internal class JsonFile<T>(
     }
 }
 
-internal fun digest(path: Path): String {
+internal fun digest(path: Path, scan: Job? = null): String {
     val md = MessageDigest.getInstance("SHA-256")
     Files.newInputStream(path).use { input ->
         val buffer = ByteArray(65536)
         while (true) {
+            scan?.ensureActive()
             val n = input.read(buffer)
             if (n < 0) break
             md.update(buffer, 0, n)

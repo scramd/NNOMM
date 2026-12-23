@@ -168,7 +168,7 @@ class RealModStore(
             PayloadProvenance.serializer(),
         )
 
-    private fun clearable(id: String, version: String): Boolean {
+    private fun clearable(id: String, version: String, scan: Job): Boolean {
         val record = provenance(id, version).read() ?: return false
         val verified =
             when (record.origin) {
@@ -178,7 +178,7 @@ class RealModStore(
             }
         return verified.artifactHash != null &&
             verified.payloadHashes.isNotEmpty() &&
-            hashPayload(version(id, version)) == verified.payloadHashes
+            hashPayload(version(id, version), scan) == verified.payloadHashes
     }
 
     private val undoUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
@@ -317,12 +317,15 @@ class RealModStore(
             }
     }
 
-    private fun hashPayload(path: Path): Map<String, String> =
+    private fun hashPayload(path: Path, scan: Job? = null): Map<String, String> =
         Files.walk(path).use { files ->
             files
-                .filter { it.isRegularFile() }
+                .filter {
+                    scan?.ensureActive()
+                    it.isRegularFile()
+                }
                 .toList()
-                .associate { path.relativize(it).toString().replace('\\', '/') to digest(it) }
+                .associate { path.relativize(it).toString().replace('\\', '/') to digest(it, scan) }
         }
 
     fun version(id: String, version: String): Path {
@@ -482,6 +485,16 @@ class RealModStore(
             versions.any { provenance(id, it).read()?.origin != PayloadOrigin.REGISTRY_DOWNLOAD }
         }
 
+    private suspend fun treeBytes(root: Path, vararg options: LinkOption): Long {
+        val scan = currentCoroutineContext().job
+        return Files.walk(root).use { files ->
+            files.filter {
+                scan.ensureActive()
+                it.isRegularFile(*options)
+            }.mapToLong { it.fileSize() }.sum()
+        }
+    }
+
     override suspend fun installedBytes(state: AppState): Long =
         installedBytesByMod(state).values.sum()
 
@@ -491,15 +504,10 @@ class RealModStore(
                 // Measure the canonical payloads only. Applied copies in the game folder can
                 // contain another mod's add-on directory and would count the same content twice.
                 state.installed.values.associate { mod ->
+                    ensureActive()
                     mod.id to installedPayloadVersions(mod, state.profiles).sumOf { v ->
                         val root = version(mod.id, v)
-                        if (!root.isDirectory()) 0L
-                        else
-                            Files.walk(root).use { files ->
-                                files.filter { it.isRegularFile(LinkOption.NOFOLLOW_LINKS) }
-                                    .mapToLong { it.fileSize() }
-                                    .sum()
-                            }
+                        if (!root.isDirectory()) 0L else treeBytes(root, LinkOption.NOFOLLOW_LINKS)
                     }
                 }.filterValues { it > 0L }
             }
@@ -508,16 +516,10 @@ class RealModStore(
     override suspend fun usedBytes(): Long =
         withContext(Dispatchers.IO) {
             (listOf(storeRoot, home.resolve("player-files"), home.resolve("player-edits")) +
-                    recoveryCopies())
-                .let { roots ->
-                    roots.filter { path -> roots.none { it != path && path.startsWith(it) } }
-                }
+                    recoveryCopies(coroutineContext.job))
+                .let { outermost(it, coroutineContext.job) }
                 .filter { it.exists() }
-                .sumOf { root ->
-                    Files.walk(root).use { files ->
-                        files.filter { it.isRegularFile() }.mapToLong { it.fileSize() }.sum()
-                    }
-                }
+                .sumOf { root -> treeBytes(root) }
         }
 
     override suspend fun moveTo(folder: String) =
@@ -548,6 +550,7 @@ class RealModStore(
             if (!root.exists()) return@withContext emptyList()
             Files.list(root).use { ids ->
                 ids.toList().flatMap { dir ->
+                    ensureActive()
                     if (dir.name.startsWith(".") || !dir.isDirectory()) return@flatMap emptyList()
                     val m = state.installed[dir.name]
                     val referenced =
@@ -573,9 +576,9 @@ class RealModStore(
                     val spare =
                         versions.filter {
                             it.name !in referenced &&
-                                clearable(dir.name, it.name) &&
                                 m?.source != ModSource.LOCAL &&
-                                ((undoUntil[dir.name] ?: 0) < System.currentTimeMillis())
+                                ((undoUntil[dir.name] ?: 0) < System.currentTimeMillis()) &&
+                                clearable(dir.name, it.name, coroutineContext.job)
                         }
                     spare.drop(if (m == null) 0 else keepOld)
                 }
@@ -584,14 +587,10 @@ class RealModStore(
 
     override suspend fun unusedBytes(state: AppState): Long =
         withContext(Dispatchers.IO) {
-            (unused(state) + clearableRecovery(state)).sumOf { dir ->
-                Files.walk(dir).use {
-                    it.filter { p -> p.isRegularFile() }.mapToLong { p -> p.fileSize() }.sum()
-                }
-            }
+            (unused(state) + clearableRecovery(state)).sumOf { treeBytes(it) }
         }
 
-    private fun recoveryCopies(): List<Path> {
+    private fun recoveryCopies(scan: Job? = null): List<Path> {
         val root = home.resolve("recovery")
         if (!root.isDirectory()) return emptyList()
         val copies =
@@ -599,6 +598,7 @@ class RealModStore(
                 files
                     .toList()
                     .flatMap { file ->
+                        scan?.ensureActive()
                         if (file.isDirectory()) listOf(file)
                         else if (file.name.endsWith(".json"))
                             runCatching {
@@ -613,10 +613,20 @@ class RealModStore(
                                 .getOrDefault(emptyList())
                         else emptyList()
                     }
-                    .filter { it.isDirectory() && !isLink(it) }
-                    .distinct()
+                    .filter {
+                        scan?.ensureActive()
+                        it.isDirectory() && !isLink(it)
+                    }
             }
-        return copies.filter { path -> copies.none { it != path && path.startsWith(it) } }
+        return outermost(copies, scan)
+    }
+
+    private fun outermost(paths: List<Path>, scan: Job?): List<Path> {
+        val roots = paths.toSet()
+        return roots.filter { path ->
+            scan?.ensureActive()
+            generateSequence(path.parent) { it.parent }.none { it in roots }
+        }
     }
 
     internal fun recoveryOverLimit(): Boolean {
@@ -630,8 +640,12 @@ class RealModStore(
     }
 
     /** Only remove old recovery trees whose every byte also exists outside recovery. */
-    private fun clearableRecovery(state: AppState): List<Path> {
-        val copies = recoveryCopies()
+    private suspend fun clearableRecovery(state: AppState): List<Path> {
+        val scan = currentCoroutineContext().job
+        val copies = recoveryCopies(scan)
+        val cutoff = System.currentTimeMillis() - 9000
+        val candidates = copies.filter { it.getLastModifiedTime().toMillis() < cutoff }
+        if (candidates.isEmpty()) return emptyList()
         val live = mutableSetOf<String>()
         val roots =
             listOfNotNull(
@@ -647,20 +661,19 @@ class RealModStore(
                 Files.walk(folder).use { paths ->
                     paths
                         .filter { file ->
+                            scan.ensureActive()
                             file.isRegularFile() &&
                                 !isLink(file) &&
                                 copies.none { file.startsWith(it) }
                         }
-                        .forEach { live += digest(it) }
+                        .forEach { live += digest(it, scan) }
                 }
             }
-        return copies
-            .filter { it.getLastModifiedTime().toMillis() < System.currentTimeMillis() - 9000 }
-            .filter { folder ->
-                Files.walk(folder).use { files ->
-                    files.filter { it.isRegularFile() }.allMatch { digest(it) in live }
-                }
+        return candidates.filter { folder ->
+            Files.walk(folder).use { files ->
+                files.filter { it.isRegularFile() }.allMatch { digest(it, scan) in live }
             }
+        }
     }
 
     override suspend fun clearUnused(state: AppState) = clearUnused { state }

@@ -70,7 +70,11 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
     private val diskQueue = Channel<suspend () -> Unit>(Channel.UNLIMITED)
     private val diskWorker =
         worker.launch {
+            // A scan is read-only. Close its file handles before mutating the store (especially
+            // on Windows), and restart it from the latest state once the queue is quiet.
+            var scan: Job? = null
             for (operation in diskQueue) {
+                scan?.cancelAndJoin()
                 try {
                     try {
                         operation()
@@ -83,20 +87,27 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                             )
                         }
                     }
-                    try {
-                        updateStoreUsage()
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        io.logger.error("store usage", e)
-                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     io.logger.error("action", e)
                     toast("The action could not be completed. Your files have been kept.")
                 }
+                scan = launch {
+                    val estimate = state.value.storeScanStatus == LoadStatus.LOADING
+                    try {
+                        updateStoreUsage(estimate)
+                        if (estimate) change { it.copy(storeScanStatus = LoadStatus.READY) }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        ensureActive()
+                        io.logger.error("store usage", e)
+                        if (estimate) change { it.copy(storeScanStatus = LoadStatus.FAILED) }
+                    }
+                }
             }
+            scan?.cancelAndJoin()
         }
 
     private fun disk(block: suspend () -> Unit) {
@@ -207,6 +218,7 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
 
     internal suspend fun awaitDiskIdle() {
         diskAwait {}
+        state.first { it.storeScanStatus != LoadStatus.LOADING }
     }
 
     internal fun <T> agentAction(checkAccess: () -> Unit, action: () -> T): T =
@@ -1922,13 +1934,7 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                 firstStart = FirstStart(complete || s.firstStart.complete, on, installed.size - on),
             )
         }
-        try {
-            diskAwait { updateStoreUsage() }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            io.logger.error("takeover size", e)
-        }
+        disk {} // Count the adopted versions after they are in the Library.
     }
 
     /** Notices share the store's toast lifetime and are cancelled with the store. */
@@ -2316,7 +2322,7 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
         }
     }
 
-    private suspend fun updateStoreUsage(includeClearEstimate: Boolean = false) {
+    private suspend fun updateStoreUsage(includeClearEstimate: Boolean) {
         val snapshot = state.value
         val bytes = io.modStore.usedBytes()
         val installedByMod = io.modStore.installedBytesByMod(snapshot)
@@ -2341,17 +2347,7 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
             if (state.value.storeScanStatus == LoadStatus.LOADING) return
             change { it.copy(storeScanStatus = LoadStatus.LOADING) }
         }
-        disk {
-            try {
-                updateStoreUsage(includeClearEstimate = true)
-                change { it.copy(storeScanStatus = LoadStatus.READY) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                io.logger.error("store scan", e)
-                change { it.copy(storeScanStatus = LoadStatus.FAILED) }
-            }
-        }
+        disk {} // LOADING survives an interrupted scan until the estimate finishes.
     }
 
     fun moveStore(folder: String) {
