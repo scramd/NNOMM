@@ -1,6 +1,7 @@
 package nnomm.core
 
 import com.sun.net.httpserver.HttpServer
+import io.ktor.client.plugins.ClientRequestException
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.nio.file.Files
@@ -35,7 +36,9 @@ class ResumeDownloadTest {
                     val offset = range?.removePrefix("bytes=")?.removeSuffix("-")?.toInt() ?: 0
                     try {
                         if (tag.isNotEmpty()) exchange.responseHeaders.add("ETag", tag)
-                        if (offset > 0 && action in listOf("reject", "precondition")) {
+                        if (action == "missing") {
+                            exchange.sendResponseHeaders(404, -1)
+                        } else if (offset > 0 && action in listOf("reject", "precondition")) {
                             exchange.sendResponseHeaders(if (action == "reject") 416 else 412, -1)
                         } else if (action == "drop") {
                             mode = "normal"
@@ -116,6 +119,50 @@ class ResumeDownloadTest {
         assertEquals(tag, requests.last().second)
         assertTrue(progress.first() >= 25)
         assertEquals(100, progress.last())
+    }
+
+    @Test
+    fun repeatedFailuresStopAfterThreeTriesAndKeepEveryByteForTheNextDownload() = fixture {
+        // Each try receives one more part of the file and then fails.
+        assertFailsWith<IOException> { download { if (it >= 25) throw IOException("interrupted") } }
+        val offsets =
+            requests.map { it.first?.removePrefix("bytes=")?.removeSuffix("-")?.toLong() ?: 0L }
+        assertEquals(3, offsets.size)
+        assertEquals(offsets.distinct().sorted(), offsets, "Every try continues the one before")
+        assertTrue(home.resolve("staging").listDirectoryEntries().isEmpty())
+        val saved = folder.listDirectoryEntries("*.part").single().fileSize()
+        assertTrue(saved > offsets.last())
+        complete()
+        assertEquals("bytes=$saved-" to tag, requests.last())
+    }
+
+    @Test
+    fun missingFileIsNotRetried() = fixture {
+        mode = "missing"
+        assertFailsWith<ClientRequestException> { download() }
+        assertEquals(1, requests.size)
+        assertTrue(folder.listDirectoryEntries().isEmpty())
+        assertTrue(home.resolve("staging").listDirectoryEntries().isEmpty())
+    }
+
+    @Test
+    fun cancelDuringAFailureDoesNotRetryAndTheNextDownloadResumes() = fixture {
+        supervisorScope {
+            val task = async {
+                val owner = currentCoroutineContext()[Job]!!
+                download {
+                    if (it >= 25) {
+                        owner.cancel()
+                        throw IOException("interrupted")
+                    }
+                }
+            }
+            assertFailsWith<CancellationException> { task.await() }
+        }
+        assertEquals(1, requests.size)
+        assertTrue(home.resolve("staging").listDirectoryEntries().isEmpty())
+        complete()
+        assertNotNull(requests.last().first, "The saved part is used again")
     }
 
     @Test

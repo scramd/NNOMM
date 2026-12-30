@@ -106,18 +106,15 @@ class UpdateStateRegressionTest {
     }
 
     @Test
-    fun singleUpdatePreservesEveryProfileSwitch() = runTest { checkPath { it.update("test") } }
-
-    @Test fun updateAllPreservesEveryProfileSwitch() = runTest { checkPath { it.updateAll() } }
-
-    @Test
-    fun modPanelUpdatePreservesEveryProfileSwitch() = runTest {
+    fun singleUpdatePreservesEveryProfileSwitch() = runTest {
         checkPath {
             // ModPanel calls AppStore.update; AppModel also routes UPDATE to it.
             assertEquals(ActionKind.UPDATE, modAction(it.state.value, "test").action?.kind)
             it.update("test")
         }
     }
+
+    @Test fun updateAllPreservesEveryProfileSwitch() = runTest { checkPath { it.updateAll() } }
 
     @Test
     fun automaticUpdatePreservesEveryProfileSwitch() = runTest {

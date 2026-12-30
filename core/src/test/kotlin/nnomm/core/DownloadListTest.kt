@@ -10,7 +10,7 @@ import nnomm.core.store.AppStore
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class DownloadListTest {
-    /** Fails every transfer until [works] is set, and counts the attempts per profile row. */
+    /** Fails every transfer until [works] is set, and counts the attempts for "wingman". */
     private class Flaky(private val real: Downloader) : Downloader {
         var works = false
         var attempts = 0
@@ -20,7 +20,7 @@ class DownloadListTest {
             version: ModVersion,
             progress: (Int) -> Unit,
         ): DownloadedFile {
-            attempts++
+            if (mod.id == "wingman") attempts++
             if (!works) error("No connection")
             return real.download(mod, version, progress)
         }
@@ -41,9 +41,9 @@ class DownloadListTest {
         runCurrent()
         assertEquals(
             listOf(first, second),
-            a.state.value.downloads.filter { it.id == "wingman" && it.error != null }.map {
-                it.profile
-            },
+            a.state.value.downloads
+                .filter { it.id == "wingman" && it.error != null }
+                .map { it.profile },
             "the same mod failed once in each profile",
         )
         return a to flaky
@@ -53,9 +53,12 @@ class DownloadListTest {
     fun tryAgainStartsTheRowThatWasChosen() = runTest {
         val (a, flaky) = storeWithTwoFailedRows()
         val rows = a.state.value.downloads.filter { it.id == "wingman" }
+        val before = flaky.attempts
         flaky.works = true
         a.retryDownload(rows[1])
+        a.retryDownload(rows[1]) // A second click on the same row.
         runCurrent()
+        assertEquals(before + 1, flaky.attempts, "one new transfer, for the chosen row only")
         val after = a.state.value.downloads.filter { it.id == "wingman" }
         assertNotNull(after.single { it.profile == rows[0].profile }.error, "the other row stays")
         assertNull(after.single { it.profile == rows[1].profile }.error, "the chosen row ran")
