@@ -13,6 +13,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.*
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.dp
+import nnomm.core.rules.LibraryModGroup
 import nnomm.ui.LocalApp
 import nnomm.ui.kit.*
 import nnomm.ui.theme.LocalNnTheme
@@ -28,6 +29,9 @@ internal fun LibraryTable(
     isOff: (String) -> Boolean,
     /** A mod that is not installed yet: it cannot be selected and opens only its details. */
     isPlaceholder: (String) -> Boolean = { false },
+    groups: List<LibraryModGroup>? = null,
+    collapsedGroups: Set<String> = emptySet(),
+    onToggleGroup: (String) -> Unit = {},
     header: @Composable (String) -> Unit,
     cell: @Composable (String, String) -> Unit,
     rowMenu: (String) -> List<MenuEntry>,
@@ -36,7 +40,12 @@ internal fun LibraryTable(
     val model = LocalApp.current
     val focus = remember { FocusRequester() }
     val c = LocalNnTheme.current.colors
-    LaunchedEffect(keys) { selection.retain(keys.toSet()) }
+    val visibleKeys =
+        remember(keys, groups, collapsedGroups) {
+            if (groups == null) keys
+            else groups.filter { it.key !in collapsedGroups }.flatMap { it.ids }
+        }
+    LaunchedEffect(visibleKeys) { selection.retain(visibleKeys.toSet()) }
     BoxWithConstraints(
         modifier
             .focusRequester(focus)
@@ -58,40 +67,131 @@ internal fun LibraryTable(
                     TableCells(LibraryColumns, narrow, header)
                 }
             }
-            items(keys, key = { it }) { key ->
-                DisposableEffect(key) {
-        val dispose = model.store.metadataVisible(key)
-        onDispose { dispose() }
-    }
-                RightClickMenu(
-                    { rowMenu(key) },
-                    onOpen = {
-                        focus.requestFocus()
-                        model.ui.library.seen(key)
-                        // The menu and the keys it names must mean this row. A placeholder has no keys.
-                        if (!isPlaceholder(key)) selection.contextTarget(key)
-                    },
-                ) {
-                    TableRow(
-                        Modifier.fillMaxWidth(),
-                        key in selection.picked,
-                        key == selection.focused,
-                        isOff(key),
-                        onSelect = { shift, ctrl ->
-                            focus.requestFocus()
-                            if (isPlaceholder(key)) onOpen(key)
-                            else if (shift || ctrl) selection.select(keys.filterNot(isPlaceholder), key, shift, ctrl = true)
-                            else {
-                                selection.activate(key)
-                                onOpen(key)
-                            }
-                        },
-                    ) {
-                        TableCells(LibraryColumns, narrow) { cell(key, it) }
+            if (groups == null) {
+                items(keys, key = { it }) { key ->
+                    LibraryTableRowItem(
+                        key = key,
+                        visibleKeys = visibleKeys,
+                        narrow = narrow,
+                        focus = focus,
+                        selection = selection,
+                        isOff = isOff,
+                        isPlaceholder = isPlaceholder,
+                        onOpen = onOpen,
+                        cell = cell,
+                        rowMenu = rowMenu,
+                    )
+                }
+            } else {
+                groups.forEach { group ->
+                    val collapsed = group.key in collapsedGroups
+                    item(key = "group:${group.key}") {
+                        GroupHeaderRow(
+                            label = group.label,
+                            count = group.ids.size,
+                            collapsed = collapsed,
+                            onClick = { onToggleGroup(group.key) },
+                        )
+                    }
+                    if (!collapsed) {
+                        items(group.ids, key = { it }) { key ->
+                            LibraryTableRowItem(
+                                key = key,
+                                visibleKeys = visibleKeys,
+                                narrow = narrow,
+                                focus = focus,
+                                selection = selection,
+                                isOff = isOff,
+                                isPlaceholder = isPlaceholder,
+                                onOpen = onOpen,
+                                cell = cell,
+                                rowMenu = rowMenu,
+                            )
+                        }
                     }
                 }
             }
             item(key = "library-footline") { footer() }
+        }
+    }
+}
+
+@Composable
+private fun GroupHeaderRow(
+    label: String,
+    count: Int,
+    collapsed: Boolean,
+    onClick: () -> Unit,
+) {
+    val c = LocalNnTheme.current.colors
+    control(Modifier.fillMaxWidth(), onClick = onClick) { modifier, _, _ ->
+        Row(
+            modifier
+                .fillMaxWidth()
+                .height(30.dp)
+                .background(c.raise)
+                .drawBehind {
+                    drawLine(
+                        c.line,
+                        Offset(0f, size.height - .5f),
+                        Offset(size.width, size.height - .5f),
+                    )
+                }
+                .padding(horizontal = 18.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            Icon(if (collapsed) NnIcons.chevr else NnIcons.chevd, Modifier.size(13.dp), c.text2)
+            Label(label, color = c.text, size = 12f, weight = 600, maxLines = 1)
+            Label("($count)", color = c.text3, size = 12f, maxLines = 1)
+        }
+    }
+}
+
+@Composable
+private fun LibraryTableRowItem(
+    key: String,
+    visibleKeys: List<String>,
+    narrow: Boolean,
+    focus: FocusRequester,
+    selection: RowSelection<String>,
+    isOff: (String) -> Boolean,
+    isPlaceholder: (String) -> Boolean,
+    onOpen: (String) -> Unit,
+    cell: @Composable (String, String) -> Unit,
+    rowMenu: (String) -> List<MenuEntry>,
+) {
+    val model = LocalApp.current
+    DisposableEffect(key) {
+        val dispose = model.store.metadataVisible(key)
+        onDispose { dispose() }
+    }
+    RightClickMenu(
+        { rowMenu(key) },
+        onOpen = {
+            focus.requestFocus()
+            model.ui.library.seen(key)
+            // The menu and the keys it names must mean this row. A placeholder has no keys.
+            if (!isPlaceholder(key)) selection.contextTarget(key)
+        },
+    ) {
+        TableRow(
+            Modifier.fillMaxWidth(),
+            key in selection.picked,
+            key == selection.focused,
+            isOff(key),
+            onSelect = { shift, ctrl ->
+                focus.requestFocus()
+                if (isPlaceholder(key)) onOpen(key)
+                else if (shift || ctrl)
+                    selection.select(visibleKeys.filterNot(isPlaceholder), key, shift, ctrl = true)
+                else {
+                    selection.activate(key)
+                    onOpen(key)
+                }
+            },
+        ) {
+            TableCells(LibraryColumns, narrow) { cell(key, it) }
         }
     }
 }

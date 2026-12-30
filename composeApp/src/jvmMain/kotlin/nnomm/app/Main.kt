@@ -108,6 +108,7 @@ fun main(args: Array<String>) {
     System.setProperty("nucleus.app.id", "io.github.scramd.nnomm")
     System.setProperty("nucleus.app.name", "NNOMM")
     FileKit.init("NNOMM")
+    configureImageLoader(settingsDirectory().toPath().resolve("cache/images"))
     val placementFile = File(settingsDirectory(), "window.properties")
     val properties =
         Properties().apply {

@@ -52,6 +52,14 @@ enum class LibrarySort {
 }
 
 @Serializable
+enum class LibraryGroup {
+    @SerialName("none") NONE,
+    @SerialName("game") GAME_VERSION,
+    @SerialName("category") CATEGORY,
+    @SerialName("author") AUTHOR,
+}
+
+@Serializable
 enum class ActionKind {
     @SerialName("retryApply") RETRYAPPLY,
     @SerialName("play") PLAY,

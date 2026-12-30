@@ -165,7 +165,29 @@ private data class CachedMeta(
     val retryAfter: Long = 0,
 )
 
-class RealMetaSource(private val client: HttpClient, home: Path) : MetaSource {
+internal fun parseRetryAfterMillis(header: String?, nowMillis: Long): Long? {
+    val raw = header?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val seconds = raw.toLongOrNull()
+    val millis =
+        if (seconds != null) seconds * 1000L
+        else
+            runCatching {
+                    ZonedDateTime.parse(raw, DateTimeFormatter.RFC_1123_DATE_TIME)
+                        .toInstant()
+                        .toEpochMilli() - nowMillis
+                }
+                .getOrNull() ?: return null
+    return millis.coerceIn(1_000L, 120_000L)
+}
+
+class RealMetaSource(
+    private val client: HttpClient,
+    home: Path,
+    private val nowMillis: () -> Long = System::currentTimeMillis,
+    private val delayFn: suspend (Long) -> Unit = { delay(it) },
+    private val maxRateLimitRetries: Int = 2,
+    private val validateUrl: (String) -> String = ::checkedUrl,
+) : MetaSource {
     private val file =
         JsonFile(
             home.resolve("head.json"),
@@ -174,6 +196,7 @@ class RealMetaSource(private val client: HttpClient, home: Path) : MetaSource {
     private val mutex = Mutex()
     private val slots = Semaphore(3)
     private val keys = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
+    private val rateLimitUntilMillis = java.util.concurrent.atomic.AtomicLong(0L)
     private var cache: Map<String, CachedMeta>? = null
     private val cacheScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var flushJob: Job? = null
@@ -202,40 +225,69 @@ class RealMetaSource(private val client: HttpClient, home: Path) : MetaSource {
                             cache!![key]
                         }
                         ?.takeIf {
-                            it.retryAfter == 0L || System.currentTimeMillis() < it.retryAfter
+                            it.retryAfter == 0L || nowMillis() < it.retryAfter
                         }
                         ?.let {
                             return@withLock VersionMetadata(it.sizeKb, it.dateMillis)
                         }
-                    val value =
-                        try {
-                            slots.withPermit {
-                                val response =
-                                    client.head(checkedUrl(requireNotNull(version.downloadUrl)))
-                                CachedMeta(
-                                    response.headers["Content-Length"]?.toLongOrNull()?.let {
-                                        (it + 1023) / 1024
-                                    },
-                                    response.headers["Last-Modified"]?.let {
-                                        runCatching {
-                                                ZonedDateTime.parse(
-                                                        it,
-                                                        DateTimeFormatter.RFC_1123_DATE_TIME,
-                                                    )
-                                                    .toInstant()
-                                                    .toEpochMilli()
-                                            }
-                                            .getOrNull()
-                                    },
-                                )
+                    var value: CachedMeta? = null
+                    for (attempt in 0..maxRateLimitRetries) {
+                        val pendingWait = rateLimitUntilMillis.get() - nowMillis()
+                        if (pendingWait > 0L) delayFn(pendingWait)
+                        value =
+                            try {
+                                slots.withPermit {
+                                    val slotWait = rateLimitUntilMillis.get() - nowMillis()
+                                    if (slotWait > 0L) delayFn(slotWait)
+                                    val response =
+                                        client.head(validateUrl(requireNotNull(version.downloadUrl)))
+                                    CachedMeta(
+                                        response.headers["Content-Length"]?.toLongOrNull()?.let {
+                                            (it + 1023) / 1024
+                                        },
+                                        response.headers["Last-Modified"]?.let {
+                                            runCatching {
+                                                    ZonedDateTime.parse(
+                                                            it,
+                                                            DateTimeFormatter.RFC_1123_DATE_TIME,
+                                                        )
+                                                        .toInstant()
+                                                        .toEpochMilli()
+                                                }
+                                                .getOrNull()
+                                        },
+                                    )
+                                }
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (e: ResponseException) {
+                                val status = e.response.status.value
+                                when (status) {
+                                    429,
+                                    503 -> {
+                                        val now = nowMillis()
+                                        val waitMs =
+                                            parseRetryAfterMillis(
+                                                e.response.headers["Retry-After"],
+                                                now,
+                                            ) ?: 5_000L
+                                        val until = now + waitMs
+                                        rateLimitUntilMillis.updateAndGet { maxOf(it, until) }
+                                        if (attempt < maxRateLimitRetries) null
+                                        else CachedMeta(retryAfter = until)
+                                    }
+                                    404,
+                                    410 -> CachedMeta(retryAfter = nowMillis() + 86_400_000L)
+                                    else -> CachedMeta(retryAfter = nowMillis() + 300_000L)
+                                }
+                            } catch (_: Exception) {
+                                CachedMeta(retryAfter = nowMillis() + 300_000L)
                             }
-                        } catch (e: kotlinx.coroutines.CancellationException) {
-                            throw e
-                        } catch (_: Exception) {
-                            CachedMeta(retryAfter = System.currentTimeMillis() + 300_000)
-                        }
+                        if (value != null) break
+                    }
+                    val resolved = value ?: CachedMeta(retryAfter = nowMillis() + 300_000L)
                     mutex.withLock {
-                        cache = cache.orEmpty() + (key to value)
+                        cache = cache.orEmpty() + (key to resolved)
                         if (flushJob?.isActive != true)
                             flushJob =
                                 cacheScope.launch {
@@ -243,7 +295,7 @@ class RealMetaSource(private val client: HttpClient, home: Path) : MetaSource {
                                     flush()
                                 }
                     }
-                    VersionMetadata(value.sizeKb, value.dateMillis)
+                    VersionMetadata(resolved.sizeKb, resolved.dateMillis)
                 }
         }
 }

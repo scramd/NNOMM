@@ -1,6 +1,7 @@
 package nnomm.ui.library
 
 import androidx.compose.runtime.*
+import nnomm.core.model.LibraryGroup
 
 /** Snapshot view state, shared by mock addresses and the page. */
 class LibraryView {
@@ -8,6 +9,8 @@ class LibraryView {
     var filter by mutableStateOf("all")
     var sort by mutableStateOf("name")
     var descending by mutableStateOf(false)
+    var groupBy by mutableStateOf(LibraryGroup.NONE)
+    var collapsedGroups by mutableStateOf(emptySet<String>())
     var selection by mutableStateOf(emptySet<String>())
     var focusedId by mutableStateOf(null as String?)
     var anchorId by mutableStateOf(null as String?)
@@ -27,5 +30,10 @@ class LibraryView {
     /** The player clicked or used the mod, so it no longer needs to stand out. */
     fun seen(id: String) {
         if (id in fresh) fresh = fresh - id
+    }
+
+    fun toggleGroup(key: String) {
+        collapsedGroups =
+            if (key in collapsedGroups) collapsedGroups - key else collapsedGroups + key
     }
 }

@@ -367,6 +367,79 @@ fun libList(
     }
 }
 
+data class LibraryModGroup(val key: String, val label: String, val ids: List<String>)
+
+fun libGroups(
+    s: AppState,
+    ids: List<String>,
+    groupBy: LibraryGroup,
+): List<LibraryModGroup> {
+    if (groupBy == LibraryGroup.NONE) return listOf(LibraryModGroup("all", "", ids))
+    val currentGame = effectiveGameVersion(s)
+    fun keyFor(id: String): String =
+        when (groupBy) {
+            LibraryGroup.GAME_VERSION ->
+                s.artifact(id)?.gameVersion?.takeIf { it.isNotBlank() }
+                    ?: s.mod(id).installable?.gameVersion?.takeIf { it.isNotBlank() }
+                    ?: "Unknown game version"
+            LibraryGroup.CATEGORY ->
+                if (s.installed[id]?.source == ModSource.LOCAL) "Local files"
+                else s.mod(id).tags.firstOrNull()?.takeIf { it.isNotBlank() } ?: "Uncategorized"
+            LibraryGroup.AUTHOR ->
+                s.mod(id).authors.firstOrNull()?.takeIf { it.isNotBlank() } ?: "Unknown author"
+            LibraryGroup.NONE -> "all"
+        }
+    val grouped = linkedMapOf<String, MutableList<String>>()
+    for (id in ids) {
+        grouped.getOrPut(keyFor(id)) { mutableListOf() }.add(id)
+    }
+    val sortedKeys =
+        when (groupBy) {
+            LibraryGroup.GAME_VERSION ->
+                grouped.keys.sortedWith { a, b ->
+                    when {
+                        a == "Unknown game version" && b == "Unknown game version" -> 0
+                        a == "Unknown game version" -> 1
+                        b == "Unknown game version" -> -1
+                        else -> compareVersions(b, a)
+                    }
+                }
+            LibraryGroup.CATEGORY ->
+                grouped.keys.sortedWith { a, b ->
+                    fun rank(k: String) =
+                        when (k) {
+                            "Local files" -> 1
+                            "Uncategorized" -> 2
+                            else -> 0
+                        }
+                    rank(a).compareTo(rank(b)).takeIf { it != 0 } ?: compareNames(a, b)
+                }
+            LibraryGroup.AUTHOR ->
+                grouped.keys.sortedWith { a, b ->
+                    when {
+                        a == "Unknown author" && b == "Unknown author" -> 0
+                        a == "Unknown author" -> 1
+                        b == "Unknown author" -> -1
+                        else -> compareNames(a, b)
+                    }
+                }
+            LibraryGroup.NONE -> grouped.keys.toList()
+        }
+    return sortedKeys.map { key ->
+        val label =
+            when (groupBy) {
+                LibraryGroup.GAME_VERSION ->
+                    when {
+                        key == "Unknown game version" -> key
+                        key == currentGame -> "Game $key (current)"
+                        else -> "Game $key"
+                    }
+                else -> key
+            }
+        LibraryModGroup(key, label, grouped.getValue(key))
+    }
+}
+
 data class ModAction(
     val label: String,
     val action: UiAction? = null,

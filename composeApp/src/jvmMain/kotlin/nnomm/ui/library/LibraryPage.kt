@@ -58,6 +58,36 @@ fun LibraryPage() {
         remember(s, filter, pending) {
             if (pending.first.isEmpty()) ids else libList(s, filter, pending.first, pending.second)
         }
+    val groups =
+        remember(s, rows, view.groupBy) {
+            if (view.groupBy == LibraryGroup.NONE) null else libGroups(s, rows, view.groupBy)
+        }
+    val visibleRows =
+        remember(rows, groups, view.collapsedGroups) {
+            if (groups == null) rows
+            else groups.filter { it.key !in view.collapsedGroups }.flatMap { it.ids }
+        }
+    val visibleIds =
+        remember(visibleRows, s.installed) { visibleRows.filter { it in s.installed } }
+    val drawnIndexById =
+        remember(rows, groups, view.collapsedGroups) {
+            buildMap<String, Int> {
+                if (groups == null) {
+                    rows.forEachIndexed { idx, id -> put(id, idx + 1) }
+                } else {
+                    var idx = 1
+                    groups.forEach { group ->
+                        idx++ // group header row
+                        if (group.key !in view.collapsedGroups) {
+                            group.ids.forEach { id ->
+                                put(id, idx)
+                                idx++
+                            }
+                        }
+                    }
+                }
+            }
+        }
     val counts = remember(s) { libCounts(s) }
     var previousInstalled by remember { mutableStateOf(s.installed.keys) }
     LaunchedEffect(s.installed) {
@@ -99,9 +129,9 @@ fun LibraryPage() {
                 view.anchorId = it.third
             }
     }
-    val currentIds by rememberUpdatedState(ids)
-    // The table also shows placeholder rows, so scrolling works with the rows as drawn.
-    val shownRows by rememberUpdatedState(rows)
+    val currentIds by rememberUpdatedState(visibleIds)
+    // Maps each visible mod id to its exact LazyList item index (accounting for group headers).
+    val currentDrawnIndex by rememberUpdatedState(drawnIndexById)
     fun toggle(all: Set<String>) {
         val picked = all.filter { it in model.store.state.value.installed }.toSet()
         picked.forEach(view::seen)
@@ -144,18 +174,18 @@ fun LibraryPage() {
                             )
                         selection.focus(rows[next])
                         model.ui.panel?.let { model.ui.openMod(rows[next], it.tab) }
-                        val drawn = shownRows.indexOf(rows[next]).coerceAtLeast(0)
+                        val drawn = currentDrawnIndex[rows[next]] ?: 1
                         scope.launch {
                             val row =
                                 listState.layoutInfo.visibleItemsInfo.firstOrNull {
-                                    it.index == drawn + 1
+                                    it.index == drawn
                                 }
                             if (
                                 row == null ||
                                     row.offset < 30 ||
                                     row.offset + row.size > listState.layoutInfo.viewportEndOffset
                             ) {
-                                listState.scrollToItem(drawn + 1, -30)
+                                listState.scrollToItem(drawn, -30)
                             }
                         }
                     }
@@ -287,6 +317,16 @@ fun LibraryPage() {
                             )
                         }
                     Spacer(Modifier.weight(1f))
+                    Select(
+                        listOf("No groups", "By game version", "By category", "By author"),
+                        LibraryGroup.entries.indexOf(view.groupBy),
+                        {
+                            view.groupBy = LibraryGroup.entries[it]
+                            view.collapsedGroups = emptySet()
+                        },
+                        modifier = Modifier.width(IntrinsicSize.Max),
+                        height = 28.dp,
+                    )
                     TextField(
                         view.query,
                         { view.query = it },
@@ -359,14 +399,17 @@ fun LibraryPage() {
                             },
                             isOff = { !isOn(s, it) },
                             isPlaceholder = { it !in s.installed },
+                            groups = groups,
+                            collapsedGroups = view.collapsedGroups,
+                            onToggleGroup = view::toggleGroup,
                             header = { column ->
                                 if (column == "select")
                                     CheckBox(
-                                        ids.isNotEmpty() && ids.all { it in selection.picked },
+                                        visibleIds.isNotEmpty() && visibleIds.all { it in selection.picked },
                                         {
-                                            if (ids.all { it in selection.picked })
+                                            if (visibleIds.all { it in selection.picked })
                                                 selection.clear()
-                                            else selection.selectAll(ids)
+                                            else selection.selectAll(visibleIds)
                                         },
                                         description = "Select all",
                                     )
@@ -401,7 +444,7 @@ fun LibraryPage() {
                                 }
                             },
                             cell = { id, column ->
-                                if (id in s.installed) LibraryCell(s, id, column, selection, ids)
+                                if (id in s.installed) LibraryCell(s, id, column, selection, visibleIds)
                                 else PlaceholderCell(s, id, column)
                             },
                             rowMenu = { id ->
