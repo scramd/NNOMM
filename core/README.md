@@ -1,7 +1,7 @@
 # Core integration
 
 Kotlin/JVM domain and IO module with no Compose dependency. Use JetBrains JDK 25.
-Build and test only through `tools/gradlew-locked :core:test`.
+Test with `tools/gradlew-locked :core:test` on Linux or `.\gradlew.bat :core:test` on Windows. See the [development guide](../docs/development.md#tests) for the UI, crash and packaged CLI checks.
 `tools/gradlew-locked :core:spotlessApply :core:spotlessCheck` formats/checks core Kotlin.
 The formatter does not target `composeApp/`.
 
@@ -30,6 +30,15 @@ Only the launcher supplies `gameRunning`. `gameStarting` covers the launch reque
 and expires after 60 seconds if no process is observed. Deferred changes apply on
 observed game exit and before launch. Loader preparation uses the same disk queue.
 Preference changes save settings without applying game files.
+
+### Temporary agent access
+
+The UI owns `AgentAccess(store)`. The `agent` CLI talks to the open manager,
+not a second `RealRuntime`. `AgentCommands.kt` checks scope and permissions;
+`AgentBatch.kt` prepares explicit changes for the active profile. Deployment
+with enabled mods requires a complete loader. Once deployment starts it can
+finish after revocation. A failed verification or save does not imply rollback.
+See [commands and permissions](../docs/agent-access.md) and [session storage](IO.md#temporary-agent-sessions).
 
 ## Catalog, packs and diagnostics
 
@@ -85,19 +94,24 @@ or `GameInfo`. `refreshStoreUsage`, `clearUnusedFiles`, and `moveStore` use the
 store port. Moving copies to the chosen empty destination and keeps the original
 recoverable. Reset preserves the selected game/store paths. `removeEverything`
 is a danger-zone action: the UI must obtain confirmation before calling it. It
-uninstalls managed mods and removes only loader files recorded as created by this
-manager, keeping recovery copies. Existing unowned loader files are preserved.
+empties the Library and removes every mod from every profile, including local
+and taken-over mods. It preserves profiles, settings and stored payloads.
+Removing unchanged loader files owned by this home is a separate step.
 
 The real runtime starts `startRegistrySchedule()`. “Only when I ask” disables
 scheduled reads; “When NNOMM starts” reads once; the hourly option reads while
 NNOMM is open. A successful refresh obeys the active profile's “Update by itself”
 choice. `lookForUpdates()` reads the registry first. Pack reading/writing and
-follow-address fetching remain in `RealRuntime.packs`/`PackSource`; file choosers
+follow-address fetching use `RealRuntime.packs`/`PackSource`. Startup checks followed packs
+independently of the registry schedule. File choosers
 and preview confirmation belong in the UI. Per-profile BepInEx config snapshots
 remain in the real game-folder implementation.
 
-Settings definitions live in `settings.json`, independently from invented mod
-records. `core/tools/regenerate-demo.cjs` regenerates both resources from the mock.
+**Do not run `core/tools/regenerate-demo.cjs` over the live resources.**
+It writes both `demo.json` and [settings.json](src/main/resources/nnomm/settings.json).
+The mock and generator omit `sourcesOff` and `lastPage` and restore obsolete
+“Remove all mods” help. Treat the live settings file as authoritative. If
+refreshing demo data, generate in scratch space and compare the files first.
 Use `settingHelp(definition, state)` for live loader, storage and version wording,
 not the definition's mock help text. `AppState.setting(key)` reads the profile in
 use; `SettingsValues.value(key, profile)` supports another profile explicitly.
@@ -250,8 +264,9 @@ scope and conservative handling of unreadable game journals.
 - Play distinguishes apply errors from launcher errors. Its bulk Turn off action
   excludes folder-name collisions; the player chooses one conflicting mod through
   the existing per-mod problem actions.
-- `removeEverything()` commits Library removal only after a successful game apply.
-  Local and takeover copies remain available, switched off.
+- `removeEverything()` requires a successful game apply when a folder is selected.
+  Without a selected folder it clears Library and profile entries only.
+  Retained payloads are not disabled Library entries.
 
 ### Last message and menu fixes
 

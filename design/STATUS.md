@@ -1,19 +1,38 @@
 # NNOMM status
 
-The first version of NNOMM is built: every screen of the agreed mock except the Servers page, with real data and real game-folder work. It was built and checked on Linux in a sandbox game folder, and then run on Windows 11 against copies of a real game install: [Windows results](WINDOWS-RESULTS.md). On Windows it starts, finds the game, takes over mods, installs real mods, installs the mod loader, and the game loads those mods. Since 2026-11-13 the owner uses NNOMM every day on Windows with the real game and real mods, Play through Steam included. Every problem found in that use is fixed.
+## 2026-12-30: development branch
+
+The published 0.1.2-beta.1 is a test release on both platforms. **0.2.0 is planned, not published.** The plan is one normal release with Windows stable and [Linux support in beta](../docs/linux.md). Linux users will not need the test update channel. The development branch adds native Linux support alongside Proton and [temporary agent access](../docs/agent-access.md).
+
+Normal tests on `master` on 2026-12-30:
+
+| Platform | Core | UI |
+| --- | --- | --- |
+| Linux | 505 passed | 56 passed |
+| Windows | 485 passed, 20 known fixture failures | 56 passed |
+
+The Windows failures match the [original fixture analysis](WINDOWS-RESULTS.md). The UI tests do not click through a running window. These runs exclude the exhaustive crash tests and do not establish packaged app or Steam behaviour. See [test commands and platform checks](../docs/development.md#tests).
+
+In a separate Windows diagnostic run, 17 failed cases passed with the same core code after changing only test inputs and cleanup: a Windows process instead of shell scripts, escaped paths in JSON, absolute expected paths and time for the test process to exit before cleanup. The two cross-filesystem cases and the POSIX permission case were not rerun. These changes were not applied to the suite.
+
+One passing test also needs attention. On Windows, `Review4ProbeTest.interruptedConfigSwapMustFinishOnRetry` looked for an unescaped path inside a JSON journal. Its checks passed without the intended interruption. With an escaped path and an explicit check that the interruption occurred, recovery passed in the diagnostic run.
 
 ## What works
 
 - **Screens:** the window with its own title bar, sidebar, Play box, command search (Ctrl K), light and dark theme, narrow layout; Browse (registry, filters, search with match reasons, grid and list, the three rows on top, the state button per mod); Library (table, quick filters, selection and bulk actions, problem badges with fixes, Undo, keyboard, Add from a file, file drop); the mod panel (About, Readme from the GitHub repository, What's new from the release feed, Needs, per-profile switches and versions); Settings (search, profile selector, per-profile values, danger zone); dialogs (command search, pack import and update, new profile, share, rename, licences, the broken-mod test); first start, empty, loading and offline states; the download queue. Servers says "Coming later".
 - **Real data and files:** the NOMNOM registry with a saved copy for offline use, sizes and dates from HEAD requests, release notes from `releases.atom`, readmes from raw.githubusercontent.com, tag cleaning; verified downloads, one stored copy per version, per-profile versions, packs (share, import with preview, follow an address), the mod loader installed when the first mod is turned on, Play through Steam and Play without mods.
-- **The player's files:** NNOMM changes nothing in the game folder until the player installs, uninstalls or switches a mod. The first start takes over existing mods as they are. Changes run one mod at a time with a journal, so a crash leaves the old or the new state, and startup finishes or rolls back. Files a mod or the player creates or edits are kept per mod and profile. Nothing is deleted without a copy; Clear keeps every copy that cannot be downloaded again. No Steam sign-in and no Steam helper: Steam shows the player as playing only while the game runs.
-- **Checks:** 449 normal core tests, 11 separate crash tests and 41 UI tests; all pass on Linux (crash tests run again on 2026-11-15). The UI tests check rules, keys and menu contracts; none of them clicks in a real window. On Windows the suite ran once, on 2026-11-12: the UI tests passed and 385 of 405 core tests passed. The other 20 fail because their test set-up assumes Linux, not because of an app fault (see [Windows results](WINDOWS-RESULTS.md)). Also renders of every mock picture (`tools/gradlew-locked :composeApp:renderShots`, then `tools/compare-shots`; mock left, app right in `composeApp/build/shots/compare/`).
+- **The player's files:** first start previews the selected folder. Confirming takeover copies existing mods without changing the game folder. Play can apply mods, install the loader and set the BepInEx console preference. Play without mods temporarily changes the loader configuration. Deferred changes can apply on observed exit. The journal recovers each entry separately, not the whole profile at once. See [file safety](../core/IO.md).
+- **Remove all mods:** removes every mod from the Library and every profile, including local and taken-over mods. It keeps profiles, settings and stored copies. Only unchanged loader files owned by this NNOMM home are eligible for removal.
 
 ## Upstream NOMM
 
 NNOMM started at upstream NOMM 5.5.0 and is merged with upstream 5.6.0 (`8786356`, merge `249c469`), without its tag. Its changes were carried over by hand where they apply: an update keeps a mod's disabled state, download progress and Cancel, and the Flatpak settings. NNOMM keeps its own version and changelog. How to sync next time: the "Syncing with upstream NOMM" section in `AGENTS.md`.
 
-## How it was reviewed
+## November 2026 review and test history
+
+The first version was checked on Linux in a sandbox and then on Windows 11 against game copies. The [first Windows run](WINDOWS-RESULTS.md) on 2026-11-12 recorded 385 of 405 core tests passing and all 24 UI tests passing. The owner reported normal Windows use including Steam Play from 2026-11-13. On 2026-11-15 the Linux record was 449 normal core tests, 11 separate crash tests and 41 UI tests passing. These results refer to the builds tested then.
+
+The first two test releases were 0.1.0-beta.1 on 2026-11-15 and 0.1.2-beta.1 on 2026-11-22.
 
 Every part was reviewed by an Opus agent and a Sol agent, then fixed, several rounds deep: the core, the kit, each page, the real IO (five safety reviews), two acceptance checks against the owner's requirements, and closing checks of each later fix round. The review notes are in `design/notes/` and the core's `*FIXES*.md` and `REAL-IO-ROUND*.md` files.
 
@@ -21,23 +40,23 @@ The Windows run used another method: run the real app first, change code only wh
 
 ## Known limits
 
+The November 2026 review recorded the following limits. Use the [Windows checklist](WINDOWS-CHECKS.md) for a new build, not the old results as proof of coverage.
+
 - Loader changes recheck each file before its rename; another program can still change it in the instant between the check and rename. See `core/IO.md`.
 
-- On Windows these parts are still unchecked: the automatic update of an installed build (0.1.2-beta.1 is now a second release to update to from 0.1.0-beta.1; not yet tried), an install for all users, display scales other than 100 %, a second Steam library, settings and game on different drives, file drop, and the rare file cases of the check list. See [Windows results](WINDOWS-RESULTS.md).
-- The rare cases of [Windows checks](WINDOWS-CHECKS.md) (Doorstop file encodings and unusual values, interrupted loader work followed by hand changes) are not run on Windows. They need two rare events together.
+- The November Windows run did not verify automatic updates, an install for all users, display scaling other than 100 %, a second Steam library, settings and game on different drives, file drop, or unusual Doorstop and interrupted loader cases.
 - A hostile 7z file can make the unpacker use much memory before NNOMM's size limit applies. Registry downloads are checked against the registry's hash first.
 - A game version with a letter at its end (for example `0.35.0b`) shows as unknown; NNOMM then compares with the newest game version the registry names.
 - NNOMM and NOMM both register the `.nommpack` file type. The program installed last owns it, and uninstalling that program leaves the file type without a program until the other one is repaired.
 - Repair of the mod loader works only for BepInEx 5.4.23.4. A game folder with another version (5.4.23.5 was seen in a real install) is used as it is.
 - When a mod change fails because of a locked file or a junction, a toast names the mod, but the Problems filter of the Library still shows 0.
 - Arrow keys of the number pad do not move a selection.
-- Offline pack import can add the selected bundled files and then refuse to make the profile without a connection.
+- The current import dialog blocks import until the registry is ready. Losing the connection during an import is a separate case.
 - Loose files taken over from the game folder are not later matched to registry mods.
 - The broken-mod test assumes one cause; two mods that only fail together give an inconclusive result.
-- "Play without mods" and loader Repair edit `doorstop_config.ini` the way Doorstop 4 and Wine read it (first `[General]` section, the file's own encoding and line endings), put back the exact original bytes, retry a failed restore and never block NNOMM or Play because of it. Rules and checks: `core/IO.md`. How real Windows reads unusual files (UTF-8 byte-order mark, UTF-16, locked files) still needs the Windows checks.
-- The first release is 0.1.0-beta.1 (a test version), published 2026-11-15 by `.github/workflows/release.yaml`. The second is 0.1.2-beta.1 (Replace the file for local mods), published 2026-11-22.
+- On Windows and Proton, Play without mods temporarily edits `doorstop_config.ini`. A pending restore can block Play for that folder. Repair skips the INI while restoration is pending. See [Doorstop settings](../core/IO.md#doorstop-settings).
 
-## Unchecked Linux packaging
+## Linux packaging checks
 
 - Flatpak uses `org.freedesktop.Platform` / `org.freedesktop.Sdk` 24.08.
   Nucleus 2.5.18's `FlatpakSettings.finishArgs` adds network, home and
@@ -47,10 +66,11 @@ The Windows run used another method: run the real app first, change code only wh
   Build and start the package with `flatpak-builder`; no release or tag is needed.
   Check registry/download access, game-folder selection and both native and Flatpak
   Steam libraries. Check process detection inside the sandbox: `ProcessHandle` may
-  not see `NuclearOption.exe`, so the close-the-game guards and the Play-without-mods
-  wait may not work. This package has not been built or run here.
+  not see the native or Proton game process, so the close-the-game guards
+  and the Play-without-mods wait may not work. The November record did not
+  establish that the package ran successfully.
 
-## Closing small fixes
+## November 2026 closing fixes
 
 - A recorded recovery rollback accepts a missing previous copy as an already completed move;
   a later player deletion cannot leave recovery pending forever.
@@ -80,12 +100,12 @@ The Windows run used another method: run the real app first, change code only wh
 - The mod panel has a fourth tab, **Readme**, between About and What's new (owner's request, 2026-11-14): the GitHub readme, because most registry descriptions are short. The mock has no picture of it; `renderShots` draws `readme-*` with the demo readme. It draws headings, paragraphs with bold, italic, code and links, lists, quotes and GitHub alerts, code blocks, tables, rules, `<details>` sections (closed, as on GitHub) and pictures, including moving GIFs. Code and tables with more than three columns scroll sideways, with a fade and a scrollbar. Layout HTML is reduced to its content (only centring is kept), badges are left out (a badge with a link keeps the link as text), and a first heading that repeats the mod's name is not shown twice. Pictures load when they come into view and let go of their pixels when they leave; pictures over 25 million pixels (moving: 4 million) are not drawn. A GIF plays only while it is on screen, the window is not minimised and the game does not run; it keeps its own repeat count. Not drawn: SVG pictures (their alt text shows), videos (GitHub's bare video links and `<video>` become a "Watch the video" link), syntax colours, task lists, footnotes, `colspan`. Links inside the readme to its own sections open the GitHub page. Tests: `ReadmeParserTest`, `ReadmeParserVideoAndBadgeTest`, `ReadmeLoadTest`, `RealReadmesTest`. Measured on bram (software rendering, no GPU): one visible GIF costs about 50-60 % of one core and memory stays flat; with no GIF in view, or the window minimised, the app is idle.
 - The sidebar, the Browse filters, the mod panel and the Settings section list can be resized by dragging their inner edge (owner's request, 2026-11-13); a double-click on the edge restores the mock's width. Widths are kept in `window.properties`. The page between them keeps at least 480 px, the Browse results 300 px; a pane gives way first when the window is too small. The narrow layouts keep their fixed widths.
 - Font shaping and line wrapping differ slightly from Chromium in some pictures; Browse strips leave room for their scrollbar.
-- Safety texts are longer than the mock where the real behaviour needs saying: ownership and recovery notices, "Remove all mods" (local and taken-over mods stay in the Library, turned off; only loader files NNOMM installed are removed), storage numbers.
+- Safety texts are longer than the mock where the real behaviour needs saying: ownership and recovery notices, "Remove all mods" (all mods leave the Library, stored copies stay), storage numbers.
 - Pack previews can show several bundled-file warnings and the pack's mod settings switch.
 - Linux uses Swing file choosers; saving over a file asks first and keeps the previous pack.
 - The drop layer uses real file drops, without the mock's simulation buttons.
 
-## Decided without the owner
+## Decisions recorded without the owner in November 2026
 
 Each can be changed later.
 
@@ -94,7 +114,7 @@ Each can be changed later.
 - When the game version cannot be read, "Made for" marks compare with the newest game version the registry names.
 - Installing the mod loader shows "Installed the mod loader BepInEx 5.4.23.4. Mods need it to run."
 - An older version that the registry no longer has is shown as not available; it is never replaced by another download.
-- "Remove all mods" keeps local, taken-over and unknown-origin mods in the Library, turned off, and removes only loader files NNOMM installed.
+- Superseded: the original removal design left local, taken-over and unknown-origin mods in the Library, turned off. See [current behaviour](#what-works).
 - A replaced pack file is kept beside the new one, without automatic deletion.
 - Bundled files in a pack start switched off.
 - Hiding profiles selects Default at once; the game folder follows at the next mod action or Play.

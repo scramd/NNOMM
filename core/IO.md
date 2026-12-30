@@ -16,6 +16,20 @@ JSON writes force a sibling temporary file before rename and attempt directory
 fsync. Windows does not support directory channels. Valid previous JSON is kept
 as `.bak`. Unreadable primary and backup stop loading rather than reset state.
 
+## Temporary agent sessions
+
+The open manager keeps its home lock. `AgentTransport` listens on IPv4 loopback
+and publishes the port and a session credential in the owner-only file
+`<settings folder>/.agent-session`. The client reads it from the same home.
+Never log, copy or request this file. Any program running as that user can
+use the grant. Copied instructions include the launcher path and expiry,
+not the credential or a custom `NNOMM_HOME`.
+
+Stop closes the listener and attempts to remove the file. The next real startup
+clears stale session data after taking the lock. The UI keeps up to 30 activity
+summaries in memory after Stop. No second runtime or manager window is needed.
+See [agent access](../docs/agent-access.md) for permissions and failure handling.
+
 ## Apply model
 
 Apply compares placed entries with the requested profile's id/version pairs and
@@ -103,11 +117,17 @@ Pack IO uses the runtime's store and HTTP client. Bundled local payload identiti
 come from a content hash; a selected pack cannot overwrite the id/version supplied
 by its author. Existing installed associations are kept. Pack settings use an
 allow-list; paths, sources and launch arguments do not travel with packs. Config export uses the selected mods' BepInPlugin GUIDs and the existing conservative
-name mapping to find generated `.cfg` files. Unmatched files are omitted. Imported
+name mapping to find generated `.cfg` files. Unmatched files are omitted. Matching config files travel without redaction;
+the allow-list covers NNOMM settings, not the contents of those files. Imported
 settings are opt-in and go into a new profile's private snapshot before it is selected;
 the normal config ownership transition places them in the game. Existing-profile
 imports do not offer settings replacement. Following uses the same bounded ZIP/JSON
-reader as file previews and removes its staging files after reading.
+reader as file previews and removes its staging files after reading. At startup
+`checkPackUpdates()` fetches followed packs independently of the registry schedule.
+
+Preview `problemReport` before copying. It includes the game path, active profile
+name, installed mods, versions and problems, and up to 16 KiB of NNOMM logs and
+64 KiB of BepInEx logs. Redact personal information before sharing.
 
 Portable names reject traversal, drive paths, reserved Windows names, trailing
 spaces/dots, invalid characters, case aliases and symlinks below managed roots.
@@ -125,6 +145,18 @@ reads have a separate cache and take precedence over third-party entries if the
 official source later fails. Failed HEAD metadata is retried after five minutes.
 
 ## Launch and platform limits
+
+Steam discovery checks the Windows registry or Linux Steam roots (native,
+Flatpak and Snap), plus library paths. On Linux, `NuclearOption.x86_64` means
+native and `NuclearOption.exe` means Proton. If both exist, NNOMM prefers the
+newer file, then the host platform on a tie. Play normally opens a Steam URI,
+not the selected executable. See [sandbox setup](../docs/development.md#never-use-your-real-game-folder).
+
+Play can apply mods, install the loader and set the BepInEx console preference.
+Play without mods temporarily disables the loader in `run_bepinex.sh` (native)
+or `doorstop_config.ini` (Windows and Proton). The launcher records original
+bytes for restoration on observed exit or recovery. See [Linux setup](../docs/linux.md)
+for Steam launch options and removal of the native script.
 
 ### Doorstop settings
 
@@ -291,10 +323,9 @@ A second runtime refuses to open the same home. A damaged home journal does not 
 startup; it is set aside with its files retained. Unknown game journals remain pending. Guided-test original switches
 and session are durable before game changes and survive close or process death.
 
-Remove everything removes only loader files recorded as installed by this home.
-The Settings row and confirmation explain which adopted loader files and player
-files remain. Retained mods can be turned on again; removed profile entries must
-be added again. No unowned loader deletion is inferred.
+Remove all mods removes only unchanged loader files that this home owns.
+It does not infer ownership of an adopted loader. Stored mod files are distinct
+from Library records: after removal, add a mod again before turning it on.
 
 ## Final core safety findings
 
@@ -392,8 +423,10 @@ keeps an identified recovery snapshot of the unproven original files.
 Removal without a selected game folder updates only the Library. With a folder,
 mod apply must succeed before publishing and saving the Library change. Loader
 removal is a separate step: failure leaves the completed mod removal visible and
-provides a loader-only Retry. Local, taken-over and unknown-origin stored mods
-stay in the Library, off; verified registry entries leave every profile.
+provides a loader-only Retry. Every mod leaves the Library and every profile,
+including local, taken-over and unknown-origin mods. Profiles and settings stay.
+`RealModStore.remove` leaves payloads on disk. Clear is a separate operation
+with its own retention checks.
 
 Unproven takeover recovery parks only captured player differences, never another
 copy of the stored payload. Identical parks are reused. An empty capture produces

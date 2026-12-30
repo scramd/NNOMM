@@ -1,332 +1,229 @@
 # NNOMM user guide
 
-This guide explains every part of NNOMM, the mod manager for Nuclear Option. If you are new, read [Start in four steps](../README.md#start-in-four-steps) in the README first.
+This guide covers the planned **0.2.0** release: stable on Windows, beta support on Linux. Both platforms use the same version. Leave **Get test versions of NNOMM** off unless you want prereleases. The public **0.1.2-beta.1** lacks some features below and supports only the Proton game on Linux.
 
-Most pictures in this guide show NNOMM with example mods. The mod names in them are invented.
+[Get NNOMM](../README.md) | [Guide for 0.1.2-beta.1](https://github.com/scramd/NNOMM/blob/v0.1.2-beta.1/docs/user-guide.md) | [Linux setup](linux.md) | [Troubleshooting](troubleshooting.md)
 
-**Contents**
+The screenshots show example profiles and mods. Use the versions and dates in your own Library when checking for updates.
 
-- [Words in this guide](#words-in-this-guide)
-- [The first start](#the-first-start)
-- [The window](#the-window)
-- [Browse: find and install mods](#browse-find-and-install-mods)
-- [Library: your mods](#library-your-mods)
-- [The mod panel](#the-mod-panel)
-- [Updates](#updates)
-- [Profiles](#profiles)
-- [Modpacks](#modpacks)
-- [Add a mod from a file](#add-a-mod-from-a-file)
-- [Play](#play)
-- [Find the mod that breaks the game](#find-the-mod-that-breaks-the-game)
-- [Downloads](#downloads)
-- [Undo](#undo)
-- [Settings](#settings)
-- [Keyboard](#keyboard)
-- [Where NNOMM keeps its files](#where-nnomm-keeps-its-files)
-- [Stop using NNOMM](#stop-using-nnomm)
-
-## Words in this guide
-
-| Word | Meaning |
-| --- | --- |
-| Mod | A file or folder that changes the game, for example a new aircraft or a better map. |
-| Add-on | A mod that extends another mod. Every add-on needs its main mod, for example add-on aircraft need Blueprinter. |
-| Registry | The online list of mods that NNOMM can install. NNOMM uses the [NOMNOM registry](https://github.com/KopterBuzz/NOMNOM). |
-| Mod loader | The program that loads mods into the game. Nuclear Option uses BepInEx 5. |
-| Profile | A list of mods that are on, with the version of each mod. There is always one profile that you cannot delete. At first it is called Default. |
-| Modpack | A profile saved as a file (`.nommpack`) that you can give to other players. |
-| Local file | A mod that you added from a file. It is not in the registry, so NNOMM cannot look for its updates. |
+- [Start with your Steam installation](#the-first-start) or [change game folders](#change-the-game-folder)
+- [Install from Browse](#browse-find-and-install-mods) or [add a file](#add-a-mod-from-a-file)
+- [Manage your Library](#library-your-mods), [check requirements](#the-mod-panel) or [keep a version](#updates)
+- [Switch profiles](#profiles) or [share and import modpacks](#modpacks)
+- [Play](#play) or [find a broken mod](#find-the-mod-that-breaks-the-game)
+- [Manage downloads](#downloads), [undo a change](#undo) or [adjust settings](#settings)
+- [Keyboard shortcuts](#keyboard) | [Files and storage](#where-nnomm-keeps-its-files) | [Remove mods or NNOMM](#stop-using-nnomm)
 
 ## The first start
 
-![The first start: the game folder, the mods found, and the mod loader](images/first-start.png)
+Close Nuclear Option and any other mod manager for this game folder. You can keep NOMM installed. NNOMM uses separate settings, but both managers can change the same game files.
 
-At the first start NNOMM shows **Check your game** with three things:
+![Check your game](images/first-start.png)
 
-1. **The game folder.** NNOMM looks for Nuclear Option through Steam on Windows. If the folder is wrong, or NNOMM did not find it, click **Choose another folder** (or **Choose folder**) and select the folder that contains `NuclearOption.exe`. On Linux you always choose the folder yourself.
-2. **The mods that are already in the game folder.** They go into your Library as they are. Mods that are on stay on, and mods that NOMM turned off stay off.
-3. **The mod loader.** If BepInEx is installed, NNOMM does not change it. If it is not installed, NNOMM installs it when a mod needs it.
+1. On **Check your game**, check the folder NNOMM found in your Steam libraries. To find the right one, right-click Nuclear Option in Steam and choose **Manage > Browse local files**.
+2. If necessary, click **Choose folder** or **Choose another folder**. Select the folder containing `NuclearOption.exe` (Windows or Proton) or `NuclearOption.x86_64` (native Linux).
+3. Review the existing mods and the mod loader, BepInEx. Choose **Open my Library** to manage these mods or **Look for mods first** to browse the registry.
+4. On Linux, if BepInEx is missing, [install your first mod](#browse-find-and-install-mods) and let NNOMM install the loader. Then [set the Steam launch option for your game build](linux.md#steam-launch-options).
 
-Click **Open my Library** to see your mods, or **Look for mods first** to go to Browse. Nothing in the game folder changes until you install, uninstall or switch a mod.
+NNOMM takes over existing mods without changing their files in the game folder. It puts mods from `BepInEx/plugins` in the original **Default** profile as on, and mods from `BepInEx/disabledPlugins` as off. If it finds duplicates, the enabled copy takes priority. Check any notices about files left out.
 
-You can change all three later in **Settings > Game**.
+NNOMM can install BepInEx 5.4.23.4 when a mod needs it. Checking the folder does not replace an existing loader. Applying a profile, launching the game, repairing the loader and recovering interrupted changes can all [write to the game folder](#where-nnomm-keeps-its-files).
+
+### Change the game folder
+
+Go to **Settings > Game > Game folder**. Use **Choose folder** to switch to the installation Steam actually starts. **Find again** searches Steam only if the saved folder no longer contains the game. **Play** asks Steam to launch Nuclear Option, not the executable you selected.
+
+Changing the folder does **not** move your game, clean up the previous folder or create a separate Library. Both installations share your NNOMM profiles and mods. If you need to [remove mods](#stop-using-nnomm) from the old installation, plan that before switching. **Remove all mods** clears the shared Library.
+
+If NNOMM offers **Take over** after you choose a folder, the offer lasts 30 seconds. New mods go into the original Default profile. Existing profile choices take priority for mods you already manage.
 
 ## The window
 
-- **Sidebar** on the left: Browse, Library (with the number of updates), Servers, your profiles, the downloads, the Play box and Settings.
-- **Search field** at the top (Ctrl K): find mods, profiles, pages, settings and actions, and run them. Type a few letters, use the arrow keys, and press Enter.
-- **Mod panel** on the right: opens when you click a mod. The list behind it keeps its place and its filters.
-- **Right-click** a mod, a profile or the Play button for a menu of actions.
-- You can make the sidebar, the Browse filters, the mod panel and the Settings list wider or narrower: drag their inner edge. Double-click the edge to go back to the normal width.
-- In a narrow window the sidebar becomes a row of icons, and the mod panel lies over the list.
+Press **Ctrl K** to find a mod, profile, page, setting or command. Use the arrow keys and Enter to choose a result. Right-click a mod, profile or **Play** for related actions.
+
+Drag the inner edge of the sidebar, filters, mod panel or Settings list to resize it. Double-click the edge to reset it. In a narrow window the sidebar shows icons and the mod panel covers part of the list.
 
 ## Browse: find and install mods
 
-![Browse with the mods of the registry](images/browse.png)
+![Browse the mod registry](images/browse.png)
 
-Browse shows every mod in the registry.
+1. Open **Browse**. NNOMM reads the [NOMNOM registry](https://github.com/KopterBuzz/NOMNOM) by default. Server-only mods are hidden unless you change **Settings > Registry**.
+2. Search by name, author, tag or description. Search ranks matches instead of using the selected sort. Clear the search and filters and use the default sort to see featured rows.
+3. Filter by installation status, kind, tags or game version. Choose **Any** or **All** for tags. To exclude a tag, point to it and choose **Hide**, or focus it and press minus. Hidden tags always win. Remove a tag under **Hide mods with** to see those mods again.
+4. Open a mod to read its instructions and check **Needs**. Mods can run code on your computer. Install only from sources you trust.
+5. Choose **Install** to add it to the Library and turn it on in the current profile. If it is already installed, choose **Turn on**. **On** means the mod is enabled in this profile.
 
-- **On top**, with the default sort: mods updated this week, new mods (first release in the last 2 months), and mods for mods you have. Below: all mods.
-- **Search** looks in the name, the tags, the author and the description, and shows why a mod matched.
-- **Sort** by Most downloaded, Recently updated, Newest or Name.
-- **Grid or list:** the two buttons beside the sort.
-- **Filters** on the left:
-  - **Show:** Not installed, Installed, With an update.
-  - **Kind:** Mods or Add-ons.
-  - **Tags:** choose one or more tags. Choose if a mod must have any or all of them.
-  - **Hide a tag:** point at a tag and click **Hide** (or move to the tag with Tab and press the minus key). Mods with that tag disappear from Browse, whatever you chose for the other tags. Hidden tags show under **Hide mods with**. Click the cross to show the mods again.
-  - **Game version:** only mods made for your game version.
-
-  Click a selected filter again to clear it. The numbers beside each filter show how many mods you get.
-
-Each mod has one button that follows its state:
-
-| Button | What it does |
-| --- | --- |
-| **Install** | Downloads the mod and the mods it needs, and turns them on in your profile. |
-| **Update** | Installs the newest version. |
-| **Turn on** | The mod is installed but off in this profile. Turns it on. |
-| **On** | The mod is installed and on. |
-| **Repair** | The mod's file is missing. Downloads it again. |
-
-Click a mod to open [the mod panel](#the-mod-panel) with its description, its readme, its release notes and the mods it needs.
-
-**No connection?** Browse shows the list that NNOMM saved the last time, with a notice. You cannot install until the connection is back.
+An add-on needs its main mod. By default, NNOMM turns on requirements during installation, installs missing mods, upgrades versions that are too old and repairs missing registry files. To manage requirements yourself, turn off **Settings > Mods and updates > Install mods that a mod needs**. If a required download fails, the requested mod stays uninstalled or on its previous version. [Fix the failed requirement](troubleshooting.md#a-required-mod-failed) before retrying.
 
 ## Library: your mods
 
-![The Library with selected mods and the mod panel](images/library.png)
+![Manage installed mods in the Library](images/library.png)
 
-The Library lists every mod on your computer, with its switch for the profile you use.
+**Library** lists the mods NNOMM manages across profiles. Switch a mod off to stop using it in **this profile**. **Uninstall** removes it from **all profiles** and the Library. It also removes the managed files from the game when NNOMM applies the change. Stored copies stay on disk. [Clear unused downloads](#move-or-clear-stored-files) to reclaim space.
 
-- **Switch:** turns the mod on or off in this profile. A mod that is off has a grey name.
-- **New mods:** a mod that you just added has a **New** tag beside its name for a minute, or until you click or use it, so you can find it. When mods come into an empty Library, or into a new profile from a modpack, they are all new, and none stand out.
-- **Mods that still download** are in the list already, grayed, in the place they will have. Each row fills in when its download finishes.
-- **Library storage** opens a map of installed files. Larger rectangles use more space. Select a mod for details, or choose **more mods** to see smaller files. **Back** returns to the previous group. Each installed version counts once across profiles, even when it is off. The total excludes missing files, unused older versions, partial downloads and copies in the game folder.
-- **Columns:** name, version, source (Registry, Modpack or Local file), size, release date. Click a column heading to sort.
-- **Quick filters** on top: All, On, Off, Updates, Local files, Problems. Each shows how many mods it has.
-- **Filter by name:** type to find a mod.
-- **Three dots** at the end of a row (or right-click the row): open details, turn on or off, update, see what's new, replace the file (local files only), open the mod folder, open its settings file, uninstall.
-- **The three dots beside Add from a file:** import a modpack, share this profile as a modpack, look for updates, find the mod that breaks the game, open the mods folder.
-- At the bottom, NNOMM shows the version of the mod loader, the game version and how much space your mods use.
+- Use **All**, **On**, **Off**, **Updates**, **Local files** or **Problems** and **Filter by name** to narrow the list. Click a column heading to sort.
+- Choose **No groups**, **By game version**, **By category** or **By author**. Category uses the first tag, with local files in their own group. Author uses the first author. Click a heading to collapse or expand the group.
+- Check rows or Ctrl-click to select several mods. Shift-click selects a range. Ctrl A selects visible rows. Collapsing a group removes its hidden rows from the selection. Use the selection bar to turn mods on or off, update or uninstall them.
+- Click a problem badge for fixes. **Needs** means a required mod is missing or off. **Conflicts with** means you should use one of the two mods at a time. **Made for** flags a different game version, not a confirmed failure. For **File missing**, [restore the right kind of file](troubleshooting.md#i-cannot-install-a-mod).
+- Select **Library storage** to see which mods take up space. Larger rectangles mean more storage. Select a mod for details, **more mods** for smaller items or **Back** to return. [Settings counts more files](#move-or-clear-stored-files).
 
-### Select several mods
+### The mod panel
 
-Click the box at the start of a row. Shift-click selects a range, Ctrl-click adds one mod. A bar appears with actions for all selected mods: **Turn on**, **Turn off**, **Update**, **Uninstall**. Right-click a selected row for the same actions.
+Click a mod in Browse or Library. Press Esc to return to the list.
 
-### Problem badges
-
-A badge beside a mod's name tells you about a problem. Click it for a menu of fixes.
-
-| Badge | Meaning |
-| --- | --- |
-| **Needs** *a mod* | The mod needs another mod that is not on. The fix installs it or turns it on. |
-| **Conflicts with** *a mod* | The authors say the two mods do not work together. Use one of them at a time. |
-| **File missing** | The mod's file is missing. **Repair** downloads it again. |
-| **Made for** *a game version* | The mod was made for another game version. This is only information: the mod can still work. Hover over the badge to see your game version. |
-| A sentence, for example "a file could not be changed" | NNOMM could not change the mod's files in the game folder, for example because another program uses a file. Do what the message says, then **Retry**. |
-
-The **Problems** quick filter shows the mods with a problem.
-
-### Uninstall
-
-**Uninstall** removes a mod from the Library and from all profiles, and takes its files out of the game folder. A message with **Undo** appears. NNOMM keeps the stored copy for a while; **Clear** in Settings removes it later. To turn a mod off only in one profile, use its switch.
-
-## The mod panel
-
-Click a mod in Browse or in the Library to open its panel. Press Esc to close it.
-
-- **On top:** the main button (Install, Update and so on), the switch for your profile, and facts: downloads, newest version, size, your version, the game version the mod was made for, and the kind of mod.
-- **About:** the description, a link to the mod's page on GitHub, and **On this computer**:
-  - a switch for each profile,
-  - **Version:** choose another version, for example to go back after an update,
-  - **Open the mod folder** and **Open its settings file**,
-  - **Uninstall**.
-- **Readme:** the readme from the mod's page on GitHub, often a better guide than the short description: features, setup, keys, screenshots and moving pictures (GIFs). Click a picture to open it, or its link, in your browser. Sections that are closed on GitHub ("Screenshot", "Details") open with a click. A GIF moves only while you can see it, and not while the game runs or NNOMM is minimised; with **Reduce motion** on, it stands still until you click it. Badges (the small status labels) are left out.
-- **What's new:** the release notes from the mod's release page. Your version is marked.
-- **Needs** shows requirements, installed mods that depend on this mod, and conflicts. The number on the tab counts direct requirements. Choose **Expand** to follow links. For example, select Blueprinter to see other aircraft that use it. **Back** retraces your steps. **Open details** takes you to the selected mod.
+- **About** shows the description and, when available, the author's GitHub page. For installed mods, use **On this computer** to change switches, choose a version or open files.
+- **Readme** shows the author's instructions from GitHub. **What's new** shows release notes when available.
+- **Needs** shows requirements, conflicts and installed mods that depend on this one. The count is for direct requirements. Use **Expand** to follow a connection, **Back** to retrace it or **Open details** to inspect a mod.
 
 ## Updates
 
-![The Library's Updates filter, with an update downloading and the release notes of the mod](images/updates.png)
+![Check mod updates in the Library](images/updates.png)
 
-- NNOMM reads the registry when it starts (you can change this in **Settings > Mods and updates**).
-- **Look for updates** reads the registry and the addresses of the modpacks that your profiles follow, then tells you what has an update. It is in the Library header when no mod has an update (in place of **Update all**), in the three dots menu of the Library, and in the search field.
-- The Library shows the number of updates in the sidebar. A mod with an update shows its old and new version in orange.
-- **Update all** updates every installed mod that has an update, also mods that are off in this profile. Local files and mods that a modpack controls are not included. You can also update one mod from its row, from Browse or from its panel.
-- **What's new** in the mod panel shows what changed.
-- NNOMM keeps the previous version (one version by default). To go back, choose it under **Version** in the mod panel.
-- **Test versions:** authors mark some versions as pre-release. NNOMM offers them only if you turn on **Offer test versions of mods**.
+Choose **Library > … > Look for updates** to check the registry and followed modpacks. NNOMM normally checks the registry at startup. Change the schedule or enable automatic mod updates in **Settings > Mods and updates**.
+
+**Update all** updates eligible registry mods in the current profile, including mods that are off. It skips local files, versions you keep and versions controlled by a pack. Each requested update can succeed or fail separately. An update does not turn an already installed requirement back on if you turned it off. Check **Needs** before playing.
+
+### Keep a version or roll back
+
+1. Select the profile you want to change. Right-click the mod and choose **Keep this version**, or use the switch in **About**. This pins the version in that profile only. NNOMM excludes it from update counts, **Update all** and automatic updates.
+2. To roll back, open **About > Version** and choose an available version. Choosing one older than the version NNOMM offers pins it automatically.
+3. To resume updates, right-click the mod and choose **Allow updates again**. To install a newer version now and clear the pin, choose **Update to** followed by its version.
+
+Local files and mods marked **set by the modpack** have no pin switch. [Replace a local file](#add-a-mod-from-a-file) or [manage the pack](#pack-updates) instead.
+
+**Offer test versions of mods** lets NNOMM prefer a newer prerelease over a stable release. Even with it off, a mod with only prereleases can be installed. The manual version list can also include prereleases.
 
 ## Profiles
 
-A profile is a list of mods that are on, with the version of each mod. Every mod is stored only once on your computer, also when several profiles use it.
+A profile remembers which mods are on and which versions to use. The Library stores a version once, even if several profiles use it. The Play box shows the active profile.
 
-Examples: "Squad night" with the mods your squad uses on its server, "Single player" with aircraft add-ons and visual mods.
-
-- **Make a profile:** click **+** beside Profiles in the sidebar. A new profile starts with all mods off, as a copy of the current profile, or from a modpack file.
-- **Use a profile:** click it in the sidebar. NNOMM puts that profile's mods into the game folder at once (while the game runs, when it closes). The Play box shows which profile is in use and how many mods are on. Click the profile name in the Play box or beside **Library** for the same menu: the profiles to switch to, **New profile**, and the actions for the profile in use (Rename, Make a copy, Share, Delete and so on).
-- **Right-click a profile**, or point at it and click **…** at the end of its row, for: Use this profile, Play with this profile (Play for the profile in use), Rename, Make a copy, Share as a modpack, Settings for this profile, See what changes in *version* (for a modpack with an update), Follow a modpack address or Change the update address, Stop following this pack (for a profile that follows a modpack), Move up, Move down, Delete this profile. The first profile cannot be deleted, but you can rename it.
-- **Rename:** double-click the profile's name, or choose **Rename**. The name becomes a text field in the sidebar. Press Enter or click elsewhere to keep the new name, Escape to keep the old one.
-- **Order:** drag a profile up or down in the sidebar, or use **Move up** and **Move down**.
-- **Names:** every profile has its own name. If you give a profile a name that another profile has, NNOMM adds a number, for example "Squad night (2)". This also happens for **Make a copy** and when you import the same modpack twice.
-- **Mod settings for each profile:** mod settings are the values you change in the game, for example with F1. A profile can keep its own mod settings, so the same mod can have different settings in each profile. Turn this on when you make the profile, or in **Settings > Profiles**.
-- **Do not need profiles?** Turn off **Show profiles in the sidebar** in **Settings > Profiles**. NNOMM then uses the Default profile, and you have one list of mods. A modpack that you import then adds its mods to Default.
-
+- Choose **+** beside **Profiles** to start with all mods off, copy the current setup or import a pack. Select a profile in the sidebar to apply it.
+- Right-click a profile and choose **Make a copy** to activate an independent copy with the same switches, versions, pins and NNOMM setting overrides. The copy does not follow the original modpack. It still shares the Library.
+- Double-click a name to rename it. Drag profiles to reorder them. You cannot delete the original Default profile, even after renaming or moving it.
+- To use separate in-game settings, right-click the profile, choose **Settings for this profile** and enable **This profile keeps its own mod settings**. Otherwise profiles normally share `BepInEx/config`. **New profiles keep their own mod settings** sets the default for new profiles.
+- Turn off **Settings > Profiles > Show profiles in the sidebar** to use only the original Default profile. Imports then add mods to that profile.
 
 ## Modpacks
 
-A modpack is a profile saved as a `.nommpack` file. Use it to give your squad the same mods in the same versions.
+A modpack records the enabled mods and their versions. It is not a full backup. Registry mods normally download separately.
 
 ### Share a profile
 
-Right-click the profile and choose **Share as a modpack** (or use the three dots in the Library). Then:
+Right-click the profile and choose **Share as a modpack**. Enter a name and version. Optionally add **Made by** and an update address. Use a new version when you replace the pack at that address.
 
-- give the pack a **name** and a **version** (both are needed: they make the file name),
-- optional: **Made by**, your name. Players see it when they import the pack,
-- choose if the pack includes your **mod settings** (so the pack arrives configured) and your **local files**,
-- optional: an **address for updates**. If you put a newer pack file at that address later, players who imported the pack see that an update is available.
+**Check what you share.** Local files and mod settings start off. Including local files puts the actual mod files in the pack. Including settings can copy matching `.cfg` files in full, plus preferences such as automatic dependencies and test versions. NNOMM excludes its own game path, registry addresses and start options, but it does not redact the contents of mod files. Review them for private information or leave these options off.
 
-When you share the same profile again, NNOMM fills in the name, version, Made by and address that you used last time. Change the version before you save a newer pack.
-
-Click **Save the modpack file**, then send the file to your friends. **Copy the mod list as text** gives a plain list, for example for a chat message.
+Choose **Save the modpack file**. If you overwrite a pack, NNOMM keeps a timestamped previous copy beside it. Check the size before sending it: a pack can save successfully but exceed the import limit. For a list without files, choose **Copy the mod list as text**.
 
 ### Import a modpack
 
-![Importing a modpack: what is in it, what is new, and how to add it](images/import-modpack.png)
+![Review a modpack before importing](images/import-modpack.png)
 
-Open the `.nommpack` file, drag it onto the NNOMM window, or choose **Import a modpack**. NNOMM shows what the pack contains **before** it installs anything:
+1. Drag a `.nommpack` onto NNOMM or choose **Library > … > Import a modpack**. NNOMM also reads legacy NOMM packs and `.nomm.json` lists. Import limits are 256 MiB for a pack and 16 MiB for a plain list. Wait for the registry to connect.
+2. Review warnings. If a version is missing, unspecified or unsupported, NNOMM may skip that mod or keep an installed version. Bundled local mods start unchecked. Select only files you trust. Selected files turn on in the destination profile.
+3. Choose a destination:
+   - **Make a new profile** creates and activates a profile. Edit its name if needed. The pack controls its registry mod versions. **Include the pack's mod settings in the new profile** starts off. Turn it on only if you want the pack's settings in a private profile.
+   - **Add the mods to a profile you have** turns them on in the profile you choose. With one profile, the option names it directly. Other mods stay as they are. For newer installed versions, choose **Keep** or **Use** the pack's version. Adding does not import settings or make the profile follow this pack.
+4. Choose **Import** and check the completion message for failed downloads. Successful mods can remain installed even if others fail.
 
-- the number of mods, how many you already have, how many are new and their download size, and which mods are in another version,
-- one warning that names each mod that cannot be installed the way the pack asks, and why: the mod is not in the registry (for example, it is not released yet), the registry no longer has the pack's version, or the pack does not say which version. Such a mod is left out; if you already have it, NNOMM uses your version. The rest of the pack installs normally.
-- mods that the pack contains as files, because they are not in the registry. Each has a switch, and each starts **off**. A mod file can run any code on your computer, so turn a file on only if you trust the person who made the pack. A file that you turn on is on in the imported profile.
-
-Then choose:
-
-- **Make a new profile** (the default): the new profile gets the pack's mods in the pack's versions. Type its name in the field at the right of this option; it starts as the pack's name. Your other profiles stay as they are.
-- **Add the mods to a profile you have:** pick the profile in the list at the right of this option; it does not need to be the one you use. The pack's mods are turned on in that profile. Its other mods stay as they are. If the profile has a newer version of a mod than the pack, choose **Keep** your version or **Use** the pack's version.
-
-If none of the pack's mods can be installed, NNOMM does not import it, because the result would be an empty profile. The exception is a pack with an address for updates: as a new profile, it follows the pack and gets the mods with the pack's next version.
-
-While the mods download, a message says how many there are. They show in the Library at once, grayed, and fill in one by one. A second message says when the import is finished, or which downloads failed.
+If nothing can be installed, NNOMM allows a new profile only if it can follow an update address for a later version.
 
 ### Pack updates
 
-When a pack has a newer version at its address, the profile shows **update** in the sidebar. Right-click it and choose **See what changes in** *version*: NNOMM shows the mods that the update adds, removes and changes, before anything happens.
+Right-click a profile and choose **Follow a modpack address** or **Change the update address**. When an update appears, choose **See what changes** to review it. A pack update turns removed mods off instead of uninstalling them, keeps newer versions and does not replace bundled local files.
 
-A profile made from a pack follows the pack: the pack sets the versions of its mods (the mod panel shows "set by the modpack"), and these mods get their updates through pack updates. To manage the versions yourself, right-click the profile and choose **Stop following this pack** (it is also in the pack update window). The profile keeps its mods and their versions, and you can then update them and change their versions yourself. NNOMM no longer looks for updates of the pack.
-
-To change where a profile reads pack updates from, right-click it and choose **Change the update address**. Leave the address empty to stop reading updates. A profile that does not come from a modpack can also follow one: choose **Follow a modpack address** and paste the address that the pack's maker gave you. The pack at that address then shows as an update of the profile, and **See what changes** lets you add its mods.
+Clearing the address stops checks, but the pack can still control versions. Choose **Stop following this pack** to manage them yourself. The profile keeps its mods and versions.
 
 ## Add a mod from a file
 
-For a mod that is not in the registry:
+Choose **Library > Add from a file** or drag a trusted `.dll`, `.zip` or `.7z` onto NNOMM. A new mod turns on in the current profile. If the file's checksum matches a registry version, NNOMM can offer updates. Otherwise it is a local file. Keep the original.
 
-- click **Add from a file** in the Library, or
-- drag the file onto the NNOMM window.
-
-NNOMM accepts `.dll`, `.zip` and `.7z` files. The mod goes into your Library. If the file is a mod from the registry, NNOMM recognises it and can update it later. Otherwise it is a local file: NNOMM cannot look for its updates, but you can use **Replace the file** in its panel or in its menu (the three dots or a right-click).
-
-A `.nommpack` file opens the modpack preview.
+**Replace the file** changes **every profile**, even a copy you made for testing. Each profile keeps its on/off switch. Right-click the local mod and choose **Replace the file**. To revert, use **Undo** within eight seconds.
 
 ## Play
 
-Click **Play** in the sidebar (or press Ctrl Enter). NNOMM puts the mods of your profile in the game folder and starts the game through Steam. You must have Steam installed and be signed in to Steam as usual.
+Select your profile and click **Play** or press **Ctrl Enter**. NNOMM applies the profile and asks Steam to start Nuclear Option. Sign in to Steam as usual. NNOMM does not sign in or run a Steam helper.
 
-The arrow beside Play opens a menu (you can also right-click Play):
-
-- **Play without mods:** starts the game with the mod loader turned off for this start. Your mods stay as they are.
-- **Open the game folder.**
-- **Open the mod log:** messages from mods, useful when a mod fails.
-
-**While the game runs**, NNOMM shows "Game is running". You can still change mods; NNOMM applies the changes when the game closes. To close the game from NNOMM, right-click "Game is running" and choose **Stop the game**, as with Stop in Steam.
-
-**Start options** for the game (for example `-screen-fullscreen 0`) and what NNOMM does when the game starts (stay open, minimise, close) are in **Settings > Game**.
+- On Windows, no special Steam launch option is needed. On Linux, use the [native or Proton launch option](linux.md#steam-launch-options) in Steam, not in NNOMM.
+- Use **Settings > Game > Start options** for extra game arguments. **When the game starts** controls whether NNOMM stays open, minimises or closes.
+- Right-click **Play** or use its arrow for **Open the game folder**, **Open the mod log** or **Play without mods**. The last option temporarily disables the loader without changing your profile. Keep NNOMM open until the game exits so it can restore the loader.
+- While NNOMM shows **Game is running**, it saves mod changes for after the game exits. Wait for the game folder update to finish before restarting. If NNOMM cannot detect the game, close the game yourself before changing mods. See [Flatpak limitations](linux.md#flatpak-limitations).
+- Exit the game normally to save progress. If necessary, right-click **Game is running** and choose **Stop the game**. You can lose unsaved progress.
 
 ## Find the mod that breaks the game
 
-![The guided test that finds the mod that breaks the game](images/find-broken-mod.png)
+![Test a profile for a broken mod](images/find-broken-mod.png)
 
-Something is wrong in the game, and you do not know which mod causes it? In the Library, click the three dots and choose **Find the mod that breaks the game**.
+The first round turns off the profile's managed mods, **not BepInEx**. If the problem persists, the loader itself could still be involved. Try [Play without mods](#play) separately.
 
-1. NNOMM turns all mods off. Start the game and do what causes the problem.
-2. Tell NNOMM the result: **The problem is gone** or **Still there**. If the problem is still there with all mods off, a mod is not the cause, and the test stops.
-3. NNOMM turns half of the mods on and asks again. Mods always stay together with the mods they need.
-4. After a few rounds NNOMM names the mod that causes the problem. Choose **Keep it on**, **Leave it off** or **Remove it**. All other mods are back as before the test.
+1. Close the game. Choose **Library > … > Find the mod that breaks the game > Start**.
+2. NNOMM first turns off all mods in the profile. Click **Play**, repeat the action that caused the problem, then exit the game.
+3. Choose **The problem is gone** or **Still there**. Repeat as NNOMM tests smaller groups. It keeps mods with their requirements.
+4. If NNOMM finds a suspect, choose **Keep it on** or **Leave it off**. Closing the result leaves it off. **Remove it** uninstalls it from all profiles.
 
-When you click **Stop and turn my mods back on**, your profile is exactly as before the test.
-
-The test assumes that one mod causes the problem. If two mods cause it only together, the result can be "inconclusive".
+During testing, **Stop and turn my mods back on** restores the original switches. The test looks for one cause. It can be inconclusive if mods cannot be separated, and it may miss a problem that occurs only when two mods run together.
 
 ## Downloads
 
-Downloads appear in the sidebar above the Play box. They never block the window: you can continue to use NNOMM.
+Use the sidebar queue to cancel a download, **Try again** after a failure or **Remove from the list** to dismiss a failed entry. Cancelling a requirement can also cancel requests that need it. Retrying a failed requirement retries the original request.
 
-- A failed download shows **Failed**, with two small buttons: **Try again** (the circle arrow) and **Remove from the list** (the cross).
-- The cross beside a running download cancels it.
-- If the connection drops, NNOMM retries automatically. After you cancel or close NNOMM, start the same download again to continue.
-- NNOMM reuses saved data when the server confirms the file is unchanged and the registry provides a checksum. Otherwise it starts over. It checks the complete file against the checksum before installation.
-- At startup, NNOMM removes partial downloads more than seven days old.
+NNOMM retries interrupted transfers. After cancelling or closing NNOMM, request the download again. NNOMM can resume if the registry supplied a checksum and the server confirms the file is unchanged. Otherwise it starts over. It checks the completed file against the checksum when one is available. At startup, it removes partial downloads older than seven days.
+
+Adding or replacing local files and updating the game folder show separate progress messages. Wait for queued changes to finish before moving files.
 
 ## Undo
 
-Actions that you can reverse show a message with **Undo** for a few seconds, for example an uninstall. Ctrl Z undoes the newest one. That is why NNOMM does not ask "Are you sure?" for them. It asks only for the danger zone of Settings and before it saves a modpack over an existing file. **×** at the end of a message closes it before its time is up.
+Click **Undo** while the message is visible. Outside a text field, **Ctrl Z** uses the most recent visible Undo action. Uninstall and local replacement offer eight seconds. Undoing an install can leave requirements that other mods, profiles or downloads still need. Ordinary updates offer **What's new**, not Undo. [Roll back from the mod panel](#keep-a-version-or-roll-back).
 
 ## Settings
 
-Click **Settings** at the bottom of the sidebar (or press Ctrl ,). Use the search at the top to find a setting.
+Press **Ctrl ,** and search for a setting. **All profiles** shows general settings. Select a profile to see what can differ. Use **Change for this profile** to override a value and **Use the general setting** to revert.
 
-**All profiles or one profile:** some settings can differ for each profile, for example the start options. Choose a profile at the top: you then see only those settings. Click **Change for this profile** to give the profile its own value, and **Use the general setting** to go back.
-
-| Group | Settings |
-| --- | --- |
-| **Game** | Game folder (Find again, Choose folder). Choose folder accepts only a folder that contains `NuclearOption.exe`, and offers to take over the mods that are already in it, as at the first start. Start options. When the game starts: keep NNOMM open, minimise it or close it. Mod loader (Repair). Show the mod log window while the game runs. |
-| **Mods and updates** | When NNOMM reads the registry for new mods and updates. Tell me about updates, or update by itself. Offer test versions of mods. How many old versions to keep after an update. Install mods that a mod needs. Mark mods made for an older game version. |
-| **Profiles** | Show profiles in the sidebar. New profiles keep their own mod settings. A new profile starts with all mods off or as a copy. |
-| **Registry** | The addresses NNOMM reads mods from. Add another address; its switch turns it off and on again, and **×** removes it. Hide mods that are only for servers. |
-| **Servers** | Show Servers in the sidebar. |
-| **Storage** | Where NNOMM keeps mod files (Move, Open). Downloaded files that are no longer in use (Clear). |
-| **Appearance** | Theme (same as Windows, dark, light). Row height in lists. Text size. Animations. **Leave out "Nuclear" in mod letters**: mods without a picture show two letters from their name, and this leaves out a first word "Nuclear". The page NNOMM opens on. |
-| **Keyboard** | The list of keys (see [Keyboard](#keyboard)). |
-| **About and updates** | Update NNOMM. Get test versions of NNOMM. Problem report (Copy report, Open log folder). Licences. |
-| **Danger zone** | Reset all NNOMM settings. Remove all mods. Both ask for confirmation. |
-
-**Clear** removes stored mod versions that no profile uses, and recovery copies that are no longer needed. It keeps the number of old versions you chose, and the last copy of every file that cannot be downloaded again. It does not work while the game runs.
+- **Registry** lets you add, disable or remove extra mod sources. Use only registries you trust.
+- **Appearance** controls the theme, row height, text size, animations, mod initials and opening page. **Servers** can hide the unfinished Servers page.
+- **About and updates > Update NNOMM** defaults to **Tell me**. Choose **By itself** to install updates automatically where supported, or **Never** to stop startup checks. **Look now** checks without installing. For Windows portable and ZIP builds, or when automatic updates are unavailable, download the new package from [Releases](https://github.com/scramd/NNOMM/releases).
+- **Get test versions of NNOMM** opts into prereleases of the manager. It does not change which mod versions you see.
+- **Agent access** is optional. Read [Temporary agent access](agent-access.md) before granting permissions.
+- **Danger zone > Reset all NNOMM settings** keeps mods, profiles, the game folder and the mod store location. It clears added registries and each profile's NNOMM setting overrides. To empty the Library instead, see [Remove mods or NNOMM](#stop-using-nnomm).
 
 ## Keyboard
 
-| Key | Action |
+| Keys | Action |
 | --- | --- |
-| Ctrl K | Search or run a command |
-| Ctrl Enter | Start the game (not while a window is open) |
-| / | Find on this page |
-| Up, Down | Move in a list |
-| Space | Turn the mod on or off |
-| Enter | Open details |
-| Shift click | Select a range |
-| Ctrl A | Select all |
-| Delete | Remove the selected mods |
-| Ctrl Z | Undo |
-| Esc | Close a panel or window |
-| Enter | Confirm a window, for example Create profile or Import. Not in the danger zone. |
-| Ctrl 1, 2, 3 | Browse, Library, Servers |
-| Ctrl , | Settings |
-
-Tab moves between controls everywhere.
+| Ctrl K / slash (`/`) | Search commands / search the current page |
+| Ctrl 1, Ctrl 2, Ctrl 3 | Browse, Library, Servers (if shown) |
+| Ctrl , / Ctrl Enter | Settings / Play outside a dialog |
+| Up, Down, Home, End | Move the focus in the Library |
+| Space / Enter | Toggle selected or focused mods / open the focused mod |
+| Ctrl A | Select visible Library rows |
+| Delete | Uninstall selected mods from all profiles, or the focused mod if none are checked |
+| Ctrl Z | Use a visible Undo action when not typing |
+| Esc / Enter | Dismiss a panel or dialog / confirm a supported dialog |
 
 ## Where NNOMM keeps its files
 
-| What | Where |
+| Location | Contents |
 | --- | --- |
-| Settings, profiles and the mod store | `%APPDATA%\NNOMM` on Windows. On Linux `~/.config/NNOMM`, or `$XDG_CONFIG_HOME/NNOMM` when that is set. |
-| Every version of every mod, stored once | The `mods` folder in the settings folder. You can move it: **Settings > Storage**. |
-| Mods that are on in the profile in use | `BepInEx\plugins` in the game folder |
-| What NNOMM placed in the game folder | `BepInEx\plugins\.nnomm-state.json`. NNOMM never touches files it did not place or take over. |
+| Windows: `%APPDATA%\NNOMM`. Linux: `$XDG_CONFIG_HOME/NNOMM` or `~/.config/NNOMM` | NNOMM settings, profiles, `nnomm.log`, recovery files and the default `mods` store |
+| Game folder: `BepInEx/plugins` | Enabled mods and NNOMM's placement record, `.nnomm-state.json` |
+| Game folder: `BepInEx/config` | Active mod settings. Switching private settings swaps this folder. Play can change `BepInEx.cfg` for the log window. |
+| Game folder: `doorstop_config.ini` (Windows and Proton) or `run_bepinex.sh` (native Linux) | Loader settings that **Play without mods** changes temporarily |
+| Windows: `%LOCALAPPDATA%\NNOMM\cache\images`. Linux: `$XDG_CACHE_HOME/NNOMM/images` or `~/.cache/NNOMM/images` | Separate image cache, up to 128 MiB |
 
-NNOMM never uses NOMM's settings folder.
+**Flatpak:** Look under `~/.var/app/<app ID>/` for `config/NNOMM` and `cache/NNOMM/images`. The published 0.1.2-beta.1 package uses `com.app.NNOMM`. Check your installed ID with `flatpak list --app`. The separate image cache is new in 0.2.0.
+
+### Move or clear stored files
+
+**Library storage** counts each installed default version and each version selected by a profile once, even when off. It excludes missing files, unused old versions, partial downloads and copies in the game folder. **Settings > Storage** can show more because it counts old versions, player files, edits and recovery copies.
+
+- **Move** copies the mod store to an empty folder and switches to that copy. Neither folder can be inside the other. **The original remains on disk.** Use **Open** to verify the active location. Back up unique files before deciding whether to delete the old copy.
+- **Clear** requires the game to be closed. It removes eligible unused registry downloads from the active store and redundant recovery copies. It protects versions still in use. **Mods and updates > Keep the version before an update** retains extra versions for installed mods only (one by default). It does not protect downloads for uninstalled mods. NNOMM checks file identity, not whether the original download still works.
 
 ## Stop using NNOMM
 
-- **To remove all mods from the game:** **Settings > Danger zone > Remove all mods**. Every mod leaves the Library, every profile and the game folder, and NNOMM removes the loader files that it installed itself. Your settings and profiles stay, and so do game files, mod settings and logs. To remove only some mods, select them in the Library and click **Uninstall**.
-- **To play without mods once:** use **Play without mods** in the Play menu.
-- **To remove NNOMM:** first remove the mods as above if you want a clean game folder, then uninstall NNOMM. Your settings folder stays; delete it by hand if you do not need it.
+For one session, use **Play without mods** instead of uninstalling anything.
+
+1. Close the game. Back up local mods, files taken over from the game folder and settings you want to keep. Check which game folder and store NNOMM uses.
+2. To remove managed mods, choose **Settings > Danger zone > Remove all mods** and confirm. This clears the Library and removes managed mods from the selected game folder and every profile. Profiles, settings and stored copies remain. NNOMM then removes only unchanged loader files it recorded as its own in the current settings folder. Check the result. Modified or pre-existing loader files can remain.
+3. On Linux, [restore your previous Steam launch options](linux.md#remove-the-loader-or-recover-a-failed-launch). Remove `./run_bepinex.sh %command%` if the script is gone, or Steam cannot start the native game. Remove the Proton override if you added it for BepInEx.
+4. Close NNOMM. Uninstall the installed package or remove the portable application. Removing the app alone does not clean the game folder. The settings folder can contain your only copies of local mods, profile settings and recovery files. A moved store is separate. Check both before deleting anything.

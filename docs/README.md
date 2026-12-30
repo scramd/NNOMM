@@ -1,11 +1,15 @@
 # NNOMM documentation
 
-**For players**
+## For players
 
-- [README](../README.md): what NNOMM is, how to get it, and the first steps.
-- [User guide](user-guide.md): every page and feature: Browse, Library, updates, profiles, modpacks, Play, settings, keyboard.
-- [Problems and questions](troubleshooting.md): what to do when the game is not found, mods do not load, a download fails, and more.
+- [Download and first launch](../README.md#download) — choose a package and start the game with mods.
+- [User guide](user-guide.md) — browse and update mods, manage profiles and share modpacks.
+- [Linux setup](linux.md) — check which game build you have and set the matching Steam launch option.
+- [Troubleshooting](troubleshooting.md) — fix common problems and prepare a problem report.
+- [Temporary agent access](agent-access.md) — choose permissions for a local agent and end a session.
 
-**For developers**
+The public [v0.1.2-beta.1 download](https://github.com/scramd/NNOMM/releases/tag/v0.1.2-beta.1) is a beta on both platforms. Native Linux game support and temporary agent access are not in that download.
 
-- [Developing NNOMM](development.md): build, run, test, the sandbox, and the map of the design documents.
+## For developers
+
+[Developing NNOMM](development.md) covers the build, sandbox, tests and design documents.

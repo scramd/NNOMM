@@ -1,27 +1,31 @@
 # Checks that need Windows
 
 The first run on Windows was on 2026-11-12. Its results, check by check, are in [Windows results](WINDOWS-RESULTS.md). This file stays the list of what to check before a release.
-These parts cannot be checked on the Linux development machine. Check them on Windows before a release. Each entry says what changed from NOMM 5.5.0 (`3dacae5`) and what to check. Upstream 5.6.0 (`8786356`, merged) changed none of these Windows-only paths. Linux packaging checks are tracked in `STATUS.md`.
+These parts cannot be checked on the Linux development machine. Check them on Windows before a release. Each entry says what changed from NOMM 5.5.0 (`3dacae5`) and what to check. Upstream 5.6.0 (`8786356`, merged) changed none of these Windows-only paths. See [Linux packaging checks](STATUS.md#linux-packaging-checks) and the [dated test results](STATUS.md).
+
+**Use a sandbox.** Follow the [development setup](../docs/development.md#never-use-your-real-game-folder) before testing. A fresh `NNOMM_HOME` can still discover the real Steam folder. Check the selected folder before confirming takeover or editing mods. An empty executable is for folder checks only. Before Play or agent launches, set `NNOMM_SANDBOX_LAUNCHER` to a runnable test executable in a disposable copy and restart NNOMM. Verify the executable path yourself. The home check does not validate it.
+
+The override bypasses Steam. Only check real Steam URI handling in an isolated test environment with no live installation at risk. Otherwise mark those checks unverified. Process detection and Stop game are not confined to the sandbox folder.
 
 | Part | Change from NOMM | What to check |
 | --- | --- | --- |
 | Window frame | Replaced Material chrome with a foundation-only 38 px NNOMM title bar inside Nucleus `DecoratedWindow` and `WindowScaffold`, Tao backend. The scaffold publishes the custom caption height to native code. Blank title regions use Nucleus `windowDragArea` for native hit testing, dragging and double-click maximize. Window buttons use `NucleusWindow`. Minimum 720 x 560. | Drag, double-click, resize edges, snapping, minimize, restore, maximize, close, DPI scaling, Alt F4 and taskbar restore. Check native Windows caption hit testing and snap layouts. |
 | Window persistence | Placement and floating width/height now save to NNOMM `window.properties`, separate from NOMM configuration. No Steam shutdown paths remain. | Close and reopen floating and maximized; ensure NOMM settings are untouched and a second instance restores NNOMM. |
 | Single instance | Explicit runtime ID `io.github.scramd.nnomm`; FileKit ID `NNOMM`. | Run NOMM and NNOMM beside each other; second NNOMM restores its own window only. |
-| Installer identity | App/package/menu group NNOMM, version 0.1.0, new upgrade UUID `b0eccd25-0931-477e-8ff4-c6693ee69964`, own homepage and noreply maintainer. Existing package formats retained. | Install alongside NOMM, upgrade NNOMM, uninstall each independently; check shortcuts, names, icons and data retention. |
+| Installer identity | App/package/menu group NNOMM, numeric version from the build, upgrade UUID `b0eccd25-0931-477e-8ff4-c6693ee69964`, own homepage and noreply maintainer. Existing package formats retained. | Install alongside NOMM, upgrade NNOMM, uninstall each independently; check shortcuts, names, icons and data retention. |
 | Updater | Original Nucleus metadata, platform suffix and portable/ZIP manual-update rules retained, now targeting `scramd/NNOMM`. Tags are `v<version>`; downloads use `releases/download/v<version>/` (NOMM's tags had no `v`). With test versions on, the updater takes the highest of the published test and normal releases, and reads `beta*.yml` or `latest*.yml` to match. A test version installs with the numbers only (0.2.0-beta.1 as MSI 0.2.0). | Installed MSI updates from one release to the next: test version to test version, test version to the normal release of the same number, normal to normal. Portable/ZIP manual update. |
 | Open folder | Folders open with `cmd /c start "" "<folder>"` (about 0.4 s to the window on agentvm, where `explorer.exe <folder>` took about 1.1 s); `explorer.exe` if cmd cannot start. Files open with `Desktop.open`. A failure shows "Could not open <name>" and is logged. Before, `Desktop.open` ran fire-and-forget and a failure showed nothing. | Open the game folder, the mod folder, the mod log, Settings > Storage > Open and Open log folder; each opens a window in front, or shows a message. |
 | Stop the game | Right-click "Game is running" > Stop the game: `taskkill /PID` (asks the game's windows to close), after 10 s `destroyForcibly`. Only processes named `NuclearOption.exe`. | Start the game from NNOMM and stop it; the game closes and NNOMM shows Play again. Also with the game started from Steam. |
-| File association | `.nommpack` and MIME `application/nommpack` retained. Initial arguments and later file deep links are queued in `LaunchRequests.pendingFiles` for the future import UI. | Open a pack with the app closed and already open, including spaces/non-ASCII paths. Confirm the queued file reaches the later import preview once. Check association ownership with NOMM installed. |
+| File association | `.nommpack` and MIME `application/nommpack` retained. Initial arguments and later file deep links wait in `LaunchRequests.pendingFiles` until first start completes. | Open a pack with the app closed and already open, including spaces/non-ASCII paths. Confirm the queued file reaches the later import preview once. Check association ownership with NOMM installed. |
 | Removed Steam process | Steamworks dependency, worker sources and both Steam app-id resources removed. | Starting or leaving NNOMM open never marks Nuclear Option as running in Steam. |
 | Installer resources | Corrected inherited nonexistent NSIS installer/uninstaller icon paths to the existing `icons/icon.ico`; corrected the licence path to the root MIT licence. | Build a Windows installer and check both icon resources and the displayed MIT licence. |
-| Core game discovery | Ported HKCU SteamPath query and libraryfolders.vdf path scan to :core; non-Windows uses configured path only | Discover default and secondary Steam libraries; check registry access failures and non-ASCII paths |
+| Core game discovery | Windows uses HKCU SteamPath and libraryfolders.vdf. Linux has its own Steam discovery. | Discover default and secondary Steam libraries; check registry access failures and non-ASCII paths |
 | Core game launch | Keeps cmd.exe /d /c start "" steam://rungameid/2168680 for empty options, no Steam worker; nonempty options use steam://run/2168680// URL-encoded arguments | Steam running/closed, spaces/quotes in start options; confirm game receives options and running detection follows actual game |
 | Vanilla launch | Backs up doorstop_config.ini, writes enabled=false, restores exact original bytes on exit or next launch attempt | Verify BepInEx is bypassed; normal exit, launch failure, crash recovery; external Steam launches after an interrupted vanilla session |
-| Mod placement and loader | New managed state record, hard-link/copy fallback, BepInEx 5.4.23.4 install/repair with Doorstop handling as described below | Same/different volume, permissions, antivirus locks, existing unmanaged plugins, profile config swap, repair preserves plugins/config |
+| Mod placement and loader | Managed state record, independent file copies, BepInEx 5.4.23.4 install/repair with Doorstop handling as described below | Same/different volume, permissions, antivirus locks, existing unmanaged plugins, profile config swap, repair preserves plugins/config |
 | Private persistence | APPDATA/NNOMM or NNOMM_HOME, atomic JSON with backups | Installed beside NOMM, no NOMM settings access, locked files and interrupted writes |
 | Shell integration | Unified title-bar close and native close into one asynchronous placement-save path; floating x/y saved and restored. Maximized frame has square corners. Theme defaults to Dark; system theme and `win.animation` apply only when selected. | Close by title bar, Alt F4 and taskbar, reopen at the same position; maximize at different DPI; test Windows theme and animation changes. |
-| Shell file routing | FileKit chooser/saver; native Compose file-drop target; initial and single-instance file launches route `.dll`, `.zip`, `.7z`, `.nommpack` and `.nomm.json` through `AppModel.acceptFiles`. Packs retain the file for the import factory. | Drop each format, open files with spaces/non-ASCII names with app closed and running; check import preview and local install after real IO is connected. |
+| Shell file routing | FileKit chooser/saver; native Compose file-drop target; initial and single-instance file launches route `.dll`, `.zip`, `.7z`, `.nommpack` and `.nomm.json` through `AppModel.acceptFiles`. Packs retain the file for the import factory. | Drop each format, open files with spaces/non-ASCII names with app closed and running; check import preview and local install in the sandbox. |
 | Branding | New original olive/cream N icon from `composeApp/icons/icon.svg`, PNG/ICO/ICNS generated from it; vendor NNOMM, Linux package name nnomm. | Check installer publisher, taskbar and shortcuts; rebuild all platform packages. |
 | Update setting | Startup checks now follow Update NNOMM: Never skips, Tell me reports availability, By itself downloads and uses Nucleus install/restart. Windows portable/ZIP builds keep manual downloads. About calls `AppModel.checkAppUpdates` and `openAppReleases`. | Check all three settings in an installed Windows build, failure/offline handling, portable/ZIP manual path and installer restart. Linux demo/kit checks intentionally make no updater requests. |
 
@@ -74,15 +78,15 @@ These parts cannot be checked on the Linux development machine. Check them on Wi
 ## Acceptance settings behaviour
 
 - An observed game start now applies the profile's Keep/Minimise/Close NNOMM choice; verify native window minimisation and graceful close on Windows.
-- Play writes only `[Logging.Console] Enabled` in BepInEx.cfg through the game-folder port, preserving a private backup; verify Windows file locking and profile config transitions.
-- The updater selects `latest` or `beta`; beta metadata resolves the newest published `-beta` prerelease rather than GitHub's stable-only latest endpoint. Verify with packaged Windows builds once a beta release exists.
+- For the console preference, Play writes `[Logging.Console] Enabled` in BepInEx.cfg and backs up the old file if present. Verify Windows file locking and profile config transitions.
+- With test versions off, check the normal release. With test versions on, check that the highest normal or test version in `releases.atom` wins. A normal release outranks betas with the same numbers. Verify the matching `latest.yml` or `beta.yml` with an installed build.
 
 
 ## Second acceptance check
 
 | Changed behaviour | Windows check |
 | --- | --- |
-| Steam URI is the only game-start path; old executable fallbacks remain removed | Steam open/closed, default/secondary libraries, launch options and URI association; failure must leave Play usable. |
+| Normal Play uses a Steam URI without an executable fallback. The explicit test launcher bypasses Steam. | Steam open/closed, default/secondary libraries, launch options and URI association; failure must leave Play usable. |
 | Game-start detection is bounded to 60 seconds | Delayed start and no start: Play returns with a plain notice; later external starts still update the running state. A failed vanilla start restores Doorstop. |
 | Steam registry query has a five-second process limit | Hung/missing reg query, access denied and non-ASCII Steam path do not hang folder discovery. |
 | Automatic “By itself” update waits for the same placement-save/runtime-drain path as window close | Start an update during a queued mod write: install/restart begins only after safe shutdown; save failure prevents installation. |
@@ -114,9 +118,10 @@ canonical-parent/entry comparison for junctions reported as directories; native 
 - Beta discovery uses `releases.atom`, including `-beta.1` tags, then the same metadata asset download paths as stable (`beta.yml` on Windows). Verify published beta metadata and installation from a packaged build; no release API token is needed.
 - Manual “Look now” bypasses the automatic-check “Never” preference for one check, returns unsupported-build feedback with a releases-page button, and never starts automatic installation. Startup unsupported/failure/current checks stay quiet.
 
-Final acceptance retention: Remove everything now leaves local, taken-over and
-unknown-origin stored mods in the Library, off in every profile, with their stored
-copies retained. Verify this on Windows with locked files and after restart. The
+After **Remove all mods**, verify that no mods remain in the Library or in any
+profile, including local and taken-over mods. Check that profiles, settings and
+stored copies remain after restart. A failed game-folder apply must keep the
+Library records available for retry. Test this with a locked plugin DLL. The
 Library footline now counts installed stored versions only; Settings continues to
 count all store/recovery use. Linux choosers use Swing; Windows still uses FileKit.
 
@@ -128,7 +133,7 @@ count all store/recovery use. Linux choosers use Swing; Windows still uses FileK
   Each recovery copy must remain readable after restart. Linux's Swing confirmation
   is platform-specific; Windows continues to use FileKit.
 - The removal row/button/confirmation now says “Remove all mods”; confirm the
-  combined core completion toast and actual retained files agree with the help,
+  completion messages and actual retained files agree with the help,
   including when a locked DLL prevents removal.
 
 ## Closing pass
@@ -215,9 +220,22 @@ count all store/recovery use. Linux choosers use Swing; Windows still uses FileK
 
 ## Temporary agent access
 
-- The packaged launcher handles `agent` before single-instance activation. With the manager open on a sandbox, use the copied PowerShell commands. Check redirected JSON, standard input and exit status. The manager must stay in the background without any picker.
-- Set `NNOMM_TEST_CLIENT` to the built NNOMM.exe and run `gradlew.bat :core:test --tests nnomm.core.AgentBatchTest` to exercise that executable against an isolated session with a fake game folder. The test checks ten deployed files, rejection outside the grant and revocation.
-- Check the banner, permission presets, custom duration, copy and stop in both themes. Start a game only in the sandbox. A scoped stop must only affect the game process NNOMM observed for that launch.
+After `:composeApp:createDistributable`, run this in a fresh PowerShell session.
+Without `NNOMM_TEST_CLIENT`, the test calls the CLI in process. The test creates a
+temporary session with a fake game folder. It checks ten deployed files,
+rejection outside the grant and revocation.
+
+```powershell
+$env:NNOMM_TEST_CLIENT = (Resolve-Path '.\composeApp\build\compose\binaries\main\app\NNOMM\NNOMM.exe').Path
+.\gradlew.bat --no-daemon '-PnnommVersion=0.2.0' :core:test --tests nnomm.core.AgentBatchTest --rerun-tasks
+Remove-Item Env:NNOMM_TEST_CLIENT
+```
+
+For manual [agent checks](../docs/agent-access.md):
+
+- Open the manager on the sandbox. Use the same `NNOMM_HOME` for the copied PowerShell commands. Check redirected JSON, standard input and exit status. The CLI must not activate the window or open a picker.
+- Check the banner, permission presets, custom duration, copy, expiry and Stop access in both themes. Verify that `status` shows only the permitted profiles even without Read, and that `inspect` needs Read and lists the shared Library.
+- Verify that a one-profile stop only affects the process NNOMM observed for that launch. **All profiles** plus **Stop game** can terminate an externally started game. Use only a disposable test process and confirm no other game is running.
 
 ## Closing loader regressions
 

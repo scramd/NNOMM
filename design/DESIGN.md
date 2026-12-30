@@ -8,7 +8,7 @@ This file says what to build. The mock in `design/mock/` shows it: it is the agr
 
 - `design/mock/nnomm-mock.html`: one self-contained page with invented data. Open it in a browser. Add `#fill=1` to the address for the full window size.
 - `design/mock/shots/*.png`: pictures of every screen and state (1360 x 860, some at 760 px width).
-- `design/mock/src/`: `data.js` (invented mods, servers, profiles and the complete settings list), `core.js` (state and rules), `views.js` (screens), `app.js` (dialogs, command search, actions, keyboard), `styles.css` (all sizes, colours and spacing), `selftest.js` (the expected result of each action).
+- `design/mock/src/`: `data.js` (invented mods, servers, profiles and mock settings), `core.js` (state and rules), `views.js` (screens), `app.js` (dialogs, command search, actions, keyboard), `styles.css` (all sizes, colours and spacing), `selftest.js` (the expected result of each action).
 - The row of buttons under the window is not part of the app. It switches states: first start, mod list loading, no connection, no mods yet, game is running, a dragged file, a modpack import, light theme.
 - Start state through the address: `#fill=1&page=library&panel=mod:minimap`. Keys: `page` (browse, library, servers, settings), `theme` (dark, light), `mock` (normal, first, loading, offline, empty), `prof`, `q`, `view` (grid, list), `tags`, `hide` (hidden tags), `lf` (all, on, off, upd, local, prob), `sel`, `cat`, `scope` (all, profile), `pid`, `sq`, `panel` (`mod:<id>`, `server:<id>`), `tab` (about, new, needs), `overlay` (palette, import, packupdate, newprofile, share, trouble, drop), `mode` (new, add), `join` (tempplus, temp, new, add), `pq`, `running=1`, `dl`, `trouble=1`.
 
@@ -48,9 +48,9 @@ Sizes that matter: title bar 38 px, sidebar 216 px (52 px icon rail in a narrow 
 - **Installed mods** are stored once per version in NNOMM's own store. The Library lists every installed mod.
 - **A profile** is a list of mods that are on, with the version of each. There is always a profile `Default`. A player can ignore profiles and can hide them (then NNOMM uses Default).
 - **A modpack** is a profile that you can share as a file. An import shows a preview first and makes a new profile by default. A file inside a pack that is not from the registry is off by default and gets a warning. A pack can carry an address where its newer versions appear.
-- **Uninstall** removes a mod from the computer, for all profiles, with Undo.
-- NNOMM changes nothing in the game folder until the player installs, uninstalls or switches a mod. At first start it takes over the mods that are already in the game folder, as they are.
-- While the game runs, changes apply at the next start.
+- **Uninstall** removes a mod from the Library and all profiles, with Undo. Stored copies remain on disk.
+- First-start takeover leaves the original files in place. Applying a profile, launching the game, repair and recovery can write to the game folder.
+- While the game runs, NNOMM defers mod changes until it observes the game exit.
 - No confirm dialogs for things that Undo can reverse. Confirm only the actions in the danger zone.
 
 ## Screens
@@ -69,7 +69,7 @@ Read the mock for the details. The points below are the rules that are easy to m
 - A profile in the sidebar: Use this profile, Play with this profile ("Play" on the profile in use; not while the game runs or starts), Rename (in place: the name becomes a text field), Make a copy, Share as a modpack, Settings for this profile, See what changes (a pack with a newer version), Follow a modpack address or Change the update address, Stop following this pack, Move up, Move down, Delete. Every item has an icon. Profiles can also be dragged to a new place in the list. On the Profiles heading and beside the profiles: New profile and Import a modpack.
 - The Play button: its menu (Play without mods, the game folder, the mod log). In the narrow rail this is the only way to that menu.
 
-**Settings.** Categories on the left, a search, a danger zone. "All profiles" and a selector for one profile: in the view of one profile, only the settings that can differ are shown, and a setting is locked until "Change for this profile". The complete list is `SETTINGS` in `data.js`.
+**Settings.** Categories on the left, a search, a danger zone. "All profiles" and a selector for one profile: in the view of one profile, only the settings that can differ are shown, and a setting is locked until "Change for this profile". The app uses [settings.json](../core/src/main/resources/nnomm/settings.json) for setting definitions. The mock's `SETTINGS` list is older.
 
 **First start, empty, loading, offline.** Each has its own state with a next action. Offline shows the saved list with a notice.
 
