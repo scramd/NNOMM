@@ -150,7 +150,12 @@ private fun applyTrouble(s: AppState, on: List<String>): AppState {
                     m.copy(
                         profiles =
                             m.profiles +
-                                (t.profile to ProfileMod(id in on, verOf(s, id, t.profile)!!))
+                                (t.profile to
+                                    ProfileMod(
+                                        id in on,
+                                        verOf(s, id, t.profile)!!,
+                                        isPinned(s, id, t.profile),
+                                    ))
                     )
             }
     )

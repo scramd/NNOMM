@@ -102,11 +102,28 @@ internal fun modItems(
     )
     if (hasUpdate(s, id)) {
         add(
-            MenuEntry.Item("Update to ${s.mod(id).newestRelease?.version}", icon = NnIcons.up) {
+            MenuEntry.Item("Update to ${availableVersion(s, id)?.version ?: s.mod(id).newestRelease?.version}", icon = NnIcons.up) {
                 model.store.update(id)
             }
         )
         add(MenuEntry.Item("See what's new", icon = NnIcons.list) { model.ui.openMod(id, PanelTab.WhatsNew) })
+    } else if (isPinned(s, id) && hasNewerVersion(s, id)) {
+        add(
+            MenuEntry.Item("Update to ${newerVersion(s, id)?.version}", icon = NnIcons.up) {
+                model.store.update(id)
+            }
+        )
+    }
+    if (id in s.installed && s.mod(id).localFile == null && !packManaged(s, id)) {
+        val pinned = isPinned(s, id)
+        add(
+            MenuEntry.Item(
+                if (pinned) "Allow updates again" else "Keep this version",
+                icon = NnIcons.check,
+            ) {
+                model.store.setPinned(id, !pinned)
+            }
+        )
     }
     if (s.mod(id).localFile != null)
         add(

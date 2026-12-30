@@ -31,18 +31,31 @@ fun uniqueProfileName(s: AppState, name: String, except: String? = null): String
 fun followsPack(p: Profile) =
     p.pack?.let { it.followAddress != null || it.mods.isNotEmpty() } == true
 
+fun isPinned(s: AppState, id: String, p: String = s.profileId) =
+    s.installed[id]?.profiles?.get(p)?.pinned == true
+
 fun availableVersion(s: AppState, id: String) =
     s.mod(id).let {
         if (s.setting("prerelease")?.content == "true") it.newerPreRelease ?: it.installable
         else it.installable
     }
 
-fun hasUpdate(s: AppState, id: String) =
-    id in s.installed &&
-        s.installed[id]?.source != ModSource.LOCAL &&
-        !packManaged(s, id) &&
-        availableVersion(s, id)?.let { compareVersions(it.version, verOf(s, id).orEmpty()) > 0 } ==
-            true
+fun newerVersion(s: AppState, id: String, p: String = s.profileId): ModVersion? {
+    if (
+        id !in s.installed ||
+            s.installed[id]?.source == ModSource.LOCAL ||
+            packManaged(s, id, p)
+    )
+        return null
+    val available = availableVersion(s, id) ?: return null
+    return available.takeIf { compareVersions(it.version, verOf(s, id, p).orEmpty()) > 0 }
+}
+
+fun hasNewerVersion(s: AppState, id: String, p: String = s.profileId) =
+    newerVersion(s, id, p) != null
+
+fun hasUpdate(s: AppState, id: String, p: String = s.profileId) =
+    hasNewerVersion(s, id, p) && !isPinned(s, id, p)
 
 fun updates(s: AppState) = s.installed.keys.filter { hasUpdate(s, it) }
 

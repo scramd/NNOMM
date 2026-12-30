@@ -103,7 +103,8 @@ enum class ModSource {
     LOCAL,
 }
 
-@Serializable data class ProfileMod(val on: Boolean = false, val version: String)
+@Serializable
+data class ProfileMod(val on: Boolean = false, val version: String, val pinned: Boolean = false)
 
 @Serializable
 data class InstalledMod(

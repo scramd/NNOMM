@@ -417,6 +417,7 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
         p: String,
         on: Boolean? = null,
         version: String? = null,
+        pinned: Boolean? = null,
     ): AppState {
         val m = s.installed[id] ?: return s
         val old = m.profiles[p] ?: ProfileMod(false, m.defaultVersion)
@@ -427,7 +428,14 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                     (id to
                         m.copy(
                             versions = m.versions + v,
-                            profiles = m.profiles + (p to old.copy(on = on ?: old.on, version = v)),
+                            profiles =
+                                m.profiles +
+                                    (p to
+                                        old.copy(
+                                            on = on ?: old.on,
+                                            version = v,
+                                            pinned = pinned ?: old.pinned,
+                                        )),
                         ))
         )
     }
@@ -851,6 +859,437 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
         }
     }
 
+    private data class DepPlan(val id: String, val version: String, val kind: DownloadKind)
+
+    private fun isVersionStoredLocally(s: AppState, id: String, v: String): Boolean =
+        v in s.installed[id]?.versions.orEmpty() && s.installed[id]?.fileMissing == false
+
+    private fun unavailableReasonFor(s: AppState, id: String, v: String): String? {
+        if (isVersionStoredLocally(s, id, v)) return null
+        val artifact = s.mod(id).versions.find { it.version == v }
+            ?: return "Version $v of ${s.mod(id).name} is not available"
+        val file = (artifact.fileName ?: artifact.downloadUrl?.substringBefore('?')).orEmpty().lowercase()
+        if (file.endsWith(".rar")) return "This version uses an archive format NNOMM cannot install yet."
+        return null
+    }
+
+    private suspend fun ensureStored(id: String, v: String, x: CatalogMod, forceDownload: Boolean = false) {
+        if (!forceDownload && isVersionStoredLocally(state.value, id, v) && diskAwait { io.modStore.hasVersion(id, v) }) {
+            return
+        }
+        val transferKey = "$id/$v"
+        val transfer =
+            synchronized(lock) {
+                if (transfers[transferKey]?.isCancelled == true) transfers.remove(transferKey)
+                transfers.getOrPut(transferKey) {
+                    worker
+                        .async(start = CoroutineStart.LAZY) {
+                            // Only the network transfer takes a download slot. Storing waits for
+                            // the disk queue (shared with game-folder changes); holding a slot
+                            // there made a pack's downloads wait for each other.
+                            val file = slots.withPermit {
+                                val artifact = x.versions.first { it.version == v }
+                                var lastProgress = Long.MIN_VALUE
+                                var lastPercent = -2
+                                val file =
+                                    io.downloader.download(x, artifact) { pct ->
+                                        val now = System.nanoTime()
+                                        val percent = pct.coerceIn(-1, 99)
+                                        if (
+                                            percent != lastPercent &&
+                                                (lastProgress == Long.MIN_VALUE ||
+                                                    now - lastProgress >= 100_000_000L)
+                                        ) {
+                                            lastProgress = now
+                                            lastPercent = percent
+                                            change { st ->
+                                                st.copy(
+                                                    downloads =
+                                                        st.downloads.map {
+                                                            if (it.id == id && it.version == v)
+                                                                it.copy(percent = percent)
+                                                            else it
+                                                        }
+                                                )
+                                            }
+                                        }
+                                    }
+                                file
+                            }
+                            try {
+                                diskAwait {
+                                    ensureActive()
+                                    io.modStore.put(id, v, file)
+                                }
+                            } finally {
+                                file.close()
+                            }
+                        }
+                        .also { transfer ->
+                            transfer.invokeOnCompletion {
+                                synchronized(lock) {
+                                    if (transfers[transferKey] === transfer)
+                                        transfers.remove(transferKey)
+                                }
+                            }
+                        }
+                }
+            }
+        transfer.await()
+        currentCoroutineContext().ensureActive()
+    }
+
+    private fun resolveDependencyPlan(
+        s: AppState,
+        id: String,
+        targetVersion: String,
+        p: String,
+    ): Triple<List<DepPlan>, List<String>, String?> {
+        if (!s.settings.bool("autoDeps", p)) return Triple(emptyList(), emptyList(), null)
+        val deps = dependencyClosure(s, id, targetVersion)
+        val plans = mutableListOf<DepPlan>()
+        for (dep in deps) {
+            if (dep.id !in s.installed) {
+                val depVer = dep.version ?: availableVersion(s, dep.id)?.version
+                if (depVer == null) {
+                    return Triple(
+                        emptyList(),
+                        emptyList(),
+                        "Required mod ${s.mod(dep.id).name} has no version available.",
+                    )
+                }
+                plans += DepPlan(dep.id, depVer, DownloadKind.INSTALL)
+            } else if (
+                dep.version != null &&
+                    compareVersions(dep.version, verOf(s, dep.id, p).orEmpty()) > 0
+            ) {
+                plans += DepPlan(dep.id, dep.version, DownloadKind.UPDATE)
+            }
+        }
+        return Triple(plans, deps.map { it.id }, null)
+    }
+
+    private fun queueAtomic(
+        id: String,
+        kind: DownloadKind,
+        p: String = state.value.profileId,
+        targetVersion: String,
+        quiet: Boolean = false,
+        pinned: Boolean? = null,
+    ) {
+        require(kind == DownloadKind.INSTALL || kind == DownloadKind.UPDATE)
+        synchronized(lock) {
+            val s = state.value
+            val (depPlans, allDepIds, planError) = resolveDependencyPlan(s, id, targetVersion, p)
+            if (planError != null) {
+                toast(planError)
+                return
+            }
+            unavailableReasonFor(s, id, targetVersion)?.let {
+                toast(it)
+                return
+            }
+            for (dep in depPlans) {
+                unavailableReasonFor(s, dep.id, dep.version)?.let {
+                    toast(it)
+                    return
+                }
+            }
+            val needsNetwork =
+                !isVersionStoredLocally(s, id, targetVersion) ||
+                    depPlans.any { !isVersionStoredLocally(s, it.id, it.version) }
+            if (needsNetwork && s.connection.kind == ConnectionKind.OFFLINE) return
+            val allItems = depPlans + DepPlan(id, targetVersion, kind)
+            val batchKeys = allItems.map { "${it.id}/${it.version}/$p" }
+            if (batchKeys.any { jobs[it]?.isActive == true }) return
+
+            val x = s.mod(id)
+            val oldVersion = verOf(s, id, p)
+            val newlyInstalledDeps = depPlans.filter { it.kind == DownloadKind.INSTALL }.map { it.id }
+
+            // Fast path when every required artifact is already stored locally.
+            if (!needsNetwork) {
+                background {
+                    val allPresent =
+                        diskAwait {
+                            allItems.all { io.modStore.hasVersion(it.id, it.version) }
+                        }
+                    if (!allPresent) {
+                        toast("Version $targetVersion is not available")
+                        return@background
+                    }
+                    change { st ->
+                        if (st.profiles.none { it.id == p } || (kind == DownloadKind.UPDATE && id !in st.installed))
+                            return@change st
+                        val enableDeps = kind == DownloadKind.INSTALL || isOn(st, id, p)
+                        var next = st
+                        for (dep in depPlans) {
+                            next =
+                                setProfileMod(
+                                    next,
+                                    dep.id,
+                                    p,
+                                    on = if (enableDeps) true else null,
+                                    version = dep.version,
+                                    pinned = if (dep.kind == DownloadKind.UPDATE) false else null,
+                                )
+                        }
+                        if (enableDeps) {
+                            for (depId in allDepIds) {
+                                if (depId in next.installed && !isOn(next, depId, p))
+                                    next = setProfileMod(next, depId, p, on = true)
+                            }
+                        }
+                        setProfileMod(
+                            next,
+                            id,
+                            p,
+                            on = if (kind == DownloadKind.INSTALL) true else null,
+                            version = targetVersion,
+                            pinned = pinned,
+                        )
+                    }
+                    applyAndSave(allowLoader = kind == DownloadKind.INSTALL && p == state.value.profileId)
+                }
+                return
+            }
+
+            if (depPlans.isNotEmpty() && !quiet && kind == DownloadKind.INSTALL) {
+                toast(
+                    "${x.name} needs ${depPlans.joinToString(" and ") { s.mod(it.id).name }}. Installing both."
+                )
+            }
+            val downloadItems =
+                allItems.filter { !isVersionStoredLocally(s, it.id, it.version) }
+            val newDownloads =
+                downloadItems.map { item ->
+                    Download(
+                        item.id,
+                        item.kind,
+                        p,
+                        item.version,
+                        quiet = if (item.id == id) quiet else true,
+                        withDependencies = if (item.id == id) newlyInstalledDeps else emptyList(),
+                    )
+                }
+            val downloadTriples = newDownloads.map { Triple(it.id, it.profile, it.version) }.toSet()
+            change { st ->
+                st.copy(
+                    downloads =
+                        st.downloads.filterNot {
+                            Triple(it.id, it.profile, it.version) in downloadTriples
+                        } + newDownloads
+                )
+            }
+            val job =
+                worker.launch(start = CoroutineStart.LAZY) {
+                    val failures = java.util.concurrent.ConcurrentHashMap<String, Throwable>()
+                    try {
+                        coroutineScope {
+                            allItems
+                                .map { item ->
+                                    async {
+                                        try {
+                                            ensureStored(item.id, item.version, state.value.mod(item.id))
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (e: Exception) {
+                                            failures[item.id] = e
+                                            change { st ->
+                                                st.copy(
+                                                    downloads =
+                                                        st.downloads.map { d ->
+                                                            if (
+                                                                d.id == item.id &&
+                                                                    d.profile == p &&
+                                                                    d.version == item.version
+                                                            )
+                                                                d.copy(
+                                                                    error =
+                                                                        "Download failed. Retry when you have a connection."
+                                                                )
+                                                            else d
+                                                        }
+                                                )
+                                            }
+                                            io.logger.error("download", e)
+                                        }
+                                    }
+                                }
+                                .awaitAll()
+                        }
+                        ensureActive()
+                        if (failures.isNotEmpty()) {
+                            val failedDep = depPlans.firstOrNull { failures.containsKey(it.id) }
+                            if (failedDep != null) {
+                                val depName = state.value.mod(failedDep.id).name
+                                change { st ->
+                                    st.copy(
+                                        downloads =
+                                            st.downloads.map { d ->
+                                                if (
+                                                    d.id == id &&
+                                                        d.profile == p &&
+                                                        d.version == targetVersion &&
+                                                        d.error == null
+                                                )
+                                                    d.copy(
+                                                        error =
+                                                            "Required mod $depName failed to download."
+                                                    )
+                                                else d
+                                            }
+                                    )
+                                }
+                                if (kind == DownloadKind.UPDATE && oldVersion != null)
+                                    toast(
+                                        "Kept ${x.name} on $oldVersion: required mod $depName failed to download."
+                                    )
+                                else
+                                    toast(
+                                        "Could not install ${x.name}: required mod $depName failed to download."
+                                    )
+                            } else {
+                                toast("Could not download ${x.name}.")
+                            }
+                            return@launch
+                        }
+                        var finished = false
+                        change { st ->
+                            if (
+                                st.profiles.none { it.id == p } ||
+                                    (kind == DownloadKind.UPDATE && id !in st.installed)
+                            ) {
+                                return@change st.copy(
+                                    downloads =
+                                        st.downloads.map { d ->
+                                            if (Triple(d.id, d.profile, d.version) in downloadTriples)
+                                                d.copy(percent = 100)
+                                            else d
+                                        }
+                                )
+                            }
+                            finished = true
+                            val enableDeps = kind == DownloadKind.INSTALL || isOn(st, id, p)
+                            var next = st
+                            for (dep in depPlans) {
+                                val existingDep = next.installed[dep.id]
+                                val baseDep =
+                                    existingDep
+                                        ?: InstalledMod(
+                                            dep.id,
+                                            versions = setOf(dep.version),
+                                            defaultVersion = dep.version,
+                                            profiles =
+                                                next.profiles.associate {
+                                                    it.id to ProfileMod(false, dep.version)
+                                                },
+                                        )
+                                next =
+                                    setProfileMod(
+                                        next.copy(
+                                            installed =
+                                                next.installed +
+                                                    (dep.id to baseDep.copy(fileMissing = false))
+                                        ),
+                                        dep.id,
+                                        p,
+                                        on = if (enableDeps) true else null,
+                                        version = dep.version,
+                                        pinned = if (dep.kind == DownloadKind.UPDATE) false else null,
+                                    )
+                            }
+                            if (enableDeps) {
+                                for (depId in allDepIds) {
+                                    if (depId in next.installed && !isOn(next, depId, p))
+                                        next = setProfileMod(next, depId, p, on = true)
+                                }
+                            }
+                            next =
+                                if (kind == DownloadKind.UPDATE) {
+                                    setProfileMod(
+                                        next,
+                                        id,
+                                        p,
+                                        version = targetVersion,
+                                        pinned = pinned,
+                                    )
+                                } else {
+                                    val old = next.installed[id]
+                                    val m =
+                                        old
+                                            ?: InstalledMod(
+                                                id,
+                                                versions = setOf(targetVersion),
+                                                defaultVersion = targetVersion,
+                                                profiles =
+                                                    next.profiles.associate {
+                                                        it.id to ProfileMod(false, targetVersion)
+                                                    },
+                                            )
+                                    setProfileMod(
+                                        next.copy(
+                                            installed =
+                                                next.installed +
+                                                    (id to m.copy(fileMissing = false))
+                                        ),
+                                        id,
+                                        p,
+                                        on = true,
+                                        version = targetVersion,
+                                        pinned = pinned,
+                                    )
+                                }
+                            next.copy(
+                                downloads =
+                                    next.downloads.map { d ->
+                                        if (Triple(d.id, d.profile, d.version) in downloadTriples)
+                                            d.copy(percent = 100)
+                                        else d
+                                    }
+                            )
+                        }
+                        if (finished && !quiet) {
+                            if (kind == DownloadKind.UPDATE)
+                                toast(
+                                    "Updated ${x.name} to $targetVersion",
+                                    "What's new",
+                                    UiAction("openMod", id, "new"),
+                                )
+                            else
+                                toast(
+                                    "Installed ${x.name} and turned it on in ${state.value.profile(p).name}",
+                                    "Undo",
+                                    undo = { uninstallSilently(listOf(id) + newlyInstalledDeps) },
+                                )
+                        }
+                        applyAndSave(
+                            allowLoader = kind == DownloadKind.INSTALL && p == state.value.profileId
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    }
+                }
+            batchKeys.forEach { jobs[it] = job }
+            job.invokeOnCompletion { cause ->
+                synchronized(lock) {
+                    batchKeys.forEach { k -> if (jobs[k] === job) jobs.remove(k) }
+                    if (cause is CancellationException) {
+                        change { st ->
+                            st.copy(
+                                downloads =
+                                    st.downloads.filterNot {
+                                        Triple(it.id, it.profile, it.version) in downloadTriples
+                                    }
+                            )
+                        }
+                    }
+                }
+            }
+            job.start()
+        }
+    }
+
     fun install(id: String, quiet: Boolean = false) {
         val s = state.value
         if (s.connection.kind == ConnectionKind.OFFLINE) return
@@ -860,34 +1299,42 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                     toast("No version of ${s.mod(id).name} is available")
                     return
                 }
-        val deps = dependencyClosure(s, id, version.version)
-        val need =
-            if (s.settings.bool("autoDeps", s.profileId)) deps.filter { it.id !in s.installed }
-            else emptyList()
-        need.forEach { queue(it.id, DownloadKind.INSTALL, s.profileId, it.version, quiet = true) }
-        queue(
-            id,
-            DownloadKind.INSTALL,
-            s.profileId,
-            version.version,
-            quiet = quiet,
-            with = need.map { it.id },
-        )
-        if (need.isNotEmpty() && !quiet)
-            toast(
-                "${s.mod(id).name} needs ${need.joinToString(" and "){s.mod(it.id).name}}. Installing both."
-            )
-        deps
-            .filter { it.id in s.installed && !isOn(s, it.id) }
-            .forEach { setOn(listOf(it.id), true, s.profileId) }
+        queueAtomic(id, DownloadKind.INSTALL, s.profileId, version.version, quiet = quiet)
     }
 
     fun update(id: String) {
-        if (state.value.connection.kind != ConnectionKind.OFFLINE) queue(id, DownloadKind.UPDATE)
+        val s = state.value
+        if (s.connection.kind == ConnectionKind.OFFLINE) return
+        val version =
+            availableVersion(s, id)?.version
+                ?: run {
+                    toast("No version of ${s.mod(id).name} is available")
+                    return
+                }
+        queueAtomic(id, DownloadKind.UPDATE, s.profileId, version, quiet = false, pinned = false)
     }
 
     fun updateAll() {
         updates(state.value).forEach(::update)
+    }
+
+    fun setPinned(id: String, pinned: Boolean, p: String = state.value.profileId) {
+        val s = state.value
+        val installed = s.installed[id] ?: return
+        if (installed.source == ModSource.LOCAL || packManaged(s, id, p)) return
+        if (isPinned(s, id, p) == pinned) return
+        change { setProfileMod(it, id, p, pinned = pinned) }
+        disk { io.persistence?.save(state.value) }
+        val name = s.mod(id).name
+        val ver = verOf(s, id, p).orEmpty()
+        val suffix =
+            if (s.settings.bool("showProfiles") && s.profiles.size > 1)
+                " in ${s.profile(p).name}"
+            else ""
+        toast(
+            if (pinned) "Keeping $name $ver$suffix"
+            else "$name will be included in updates$suffix"
+        )
     }
 
     /** Reads the registry and every followed modpack, then says what has an update. */
@@ -1022,9 +1469,12 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
             toast("Version $version is not available")
             return
         }
-        queue(id, DownloadKind.UPDATE, p, version, true)
+        val avail = availableVersion(s, id)?.version
+        val isDowngrade = avail != null && compareVersions(version, avail) < 0
+        queueAtomic(id, DownloadKind.UPDATE, p, version, quiet = true, pinned = isDowngrade)
         toast(
             "Changing ${s.mod(id).name} to $version" +
+                (if (isDowngrade) " (version kept)" else "") +
                 if (s.settings.bool("showProfiles") && s.profiles.size > 1)
                     " in ${s.profile(p).name}"
                 else ""

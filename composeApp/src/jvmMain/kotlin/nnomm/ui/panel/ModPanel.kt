@@ -382,6 +382,26 @@ fun ModPanel(ref: PanelRef) {
                                             )
                                         }
                                     }
+                                if (mod.localFile == null && !packManaged(state, mod.id))
+                                    Kv {
+                                        Column(Modifier.weight(1f)) {
+                                            Label("Keep this version")
+                                            Label(
+                                                if (isPinned(state, mod.id))
+                                                    newerVersion(state, mod.id)?.let {
+                                                        "${it.version} is available. Skipped by Update all."
+                                                    } ?: "Skipped by Update all and automatic updates"
+                                                else "Stay on $version when updating other mods",
+                                                color = c.text3,
+                                                size = 11.5f,
+                                            )
+                                        }
+                                        Switch(
+                                            isPinned(state, mod.id),
+                                            { model.store.setPinned(mod.id, it) },
+                                            description = "Keep version $version of ${mod.name}",
+                                        )
+                                    }
                                 Kv {
                                     ActionLink("Open the mod folder", NnIcons.folder) {
                                         model.openModFolder(mod.id)

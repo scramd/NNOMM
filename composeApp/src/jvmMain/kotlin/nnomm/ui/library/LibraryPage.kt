@@ -665,6 +665,14 @@ private fun LibraryVersion(s: AppState, id: String) {
             Tooltip("The modpack sets this version. It changes when the pack updates.") {
                 TableValue(version)
             }
+        isPinned(s, id) ->
+            Tooltip(
+                newerVersion(s, id)?.let {
+                    "Keeping $version (${it.version} is available). Skipped by Update all."
+                } ?: "Keeping $version. Skipped by Update all and automatic updates."
+            ) {
+                TableValue("$version (kept)")
+            }
         else -> TableValue(version)
     }
 }
