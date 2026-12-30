@@ -220,6 +220,7 @@ data class Download(
     val withDependencies: List<String> = emptyList(),
     val error: String? = null,
     val pinned: Boolean? = null,
+    val atomic: Boolean = false,
 ) {
     val status: DownloadStatus
         get() =

@@ -422,4 +422,173 @@ class VersionPinAndAtomicDependencyTest {
         assertTrue(store.state.value.toasts.none { it.text.startsWith("Changing") })
         assertEquals("2.0.0", verOf(store.state.value, "alpha"))
     }
+
+    @Test
+    fun repairMissingDependencyKeepsPinnedVersionInsteadOfDowngradingToMinimum() = runTest {
+        val dep = modWithVersions("dep", "Dep", ModVersion("1.0.0"), ModVersion("1.5.0"))
+        val parent =
+            modWithVersions(
+                "parent",
+                "Parent",
+                ModVersion("1.0.0", dependencies = listOf(PackageReference("dep", "1.0.0"))),
+            )
+        val initial =
+            AppState(
+                catalog = listOf(dep, parent),
+                profiles = listOf(Profile("default", "Default")),
+                profileId = "default",
+                installed =
+                    mapOf(
+                        "dep" to
+                            InstalledMod(
+                                "dep",
+                                versions = setOf("1.5.0"),
+                                defaultVersion = "1.5.0",
+                                profiles = mapOf("default" to ProfileMod(true, "1.5.0", pinned = true)),
+                                fileMissing = true,
+                            )
+                    ),
+                settings = SettingsValues(general = mapOf("autoDeps" to JsonPrimitive("true"))),
+                connection = CatalogConnection(ConnectionKind.READY, 1L),
+            )
+        val store = AppStore(initial, fakeIo(), backgroundScope)
+
+        store.install("parent")
+        advanceTimeBy(1000)
+        runCurrent()
+
+        assertEquals("1.5.0", verOf(store.state.value, "dep"))
+        assertTrue(isPinned(store.state.value, "dep"))
+        assertFalse(store.state.value.installed["dep"]!!.fileMissing)
+        assertNotNull(store.state.value.installed["parent"])
+    }
+
+    @Test
+    fun slowerBatchDoesNotDowngradeNewerSharedDependencyAndUndoPreservesSameProfileUsers() =
+        runTest {
+            val dep =
+                modWithVersions(
+                    "dep",
+                    "Dep",
+                    ModVersion("1.0.0"),
+                    ModVersion("1.2.0"),
+                    ModVersion("1.5.0"),
+                )
+            val modA =
+                modWithVersions(
+                    "mod-a",
+                    "Mod A",
+                    ModVersion("1.0.0"),
+                    ModVersion("2.0.0", dependencies = listOf(PackageReference("dep", "1.2.0"))),
+                )
+            val modB =
+                modWithVersions(
+                    "mod-b",
+                    "Mod B",
+                    ModVersion("1.0.0", dependencies = listOf(PackageReference("dep", "1.2.0"))),
+                )
+            val initial =
+                AppState(
+                    catalog = listOf(dep, modA, modB),
+                    profiles = listOf(Profile("default", "Default")),
+                    profileId = "default",
+                    installed =
+                        mapOf(
+                            "dep" to
+                                InstalledMod(
+                                    "dep",
+                                    versions = setOf("1.0.0"),
+                                    defaultVersion = "1.0.0",
+                                    profiles = mapOf("default" to ProfileMod(true, "1.0.0")),
+                                ),
+                            "mod-a" to
+                                InstalledMod(
+                                    "mod-a",
+                                    versions = setOf("1.0.0"),
+                                    defaultVersion = "1.0.0",
+                                    profiles = mapOf("default" to ProfileMod(true, "1.0.0")),
+                                ),
+                        ),
+                    settings = SettingsValues(general = mapOf("autoDeps" to JsonPrimitive("true"))),
+                    connection = CatalogConnection(ConnectionKind.READY, 1L),
+                )
+            val base = Demo.io()
+            val stored = mutableMapOf<Pair<String, String>, Boolean>()
+            val downloader =
+                object : Downloader {
+                    override suspend fun download(
+                        mod: CatalogMod,
+                        version: ModVersion,
+                        progress: (Int) -> Unit,
+                    ): DownloadedFile {
+                        // Make mod-a slower than dep@1.5.0 so dep finishes first.
+                        delay(if (mod.id == "mod-a") 300L else 50L)
+                        val tmp = Files.createTempFile("nnomm-test-", ".dll")
+                        return DownloadedFile(tmp.toString()) { Files.deleteIfExists(tmp) }
+                    }
+                }
+            val modStore =
+                object : ModStore by base.modStore {
+                    override suspend fun put(id: String, version: String, file: DownloadedFile) {
+                        stored[id to version] = true
+                    }
+
+                    override suspend fun hasVersion(id: String, version: String): Boolean =
+                        stored[id to version] == true || base.modStore.hasVersion(id, version)
+                }
+            val store =
+                AppStore(initial, base.copy(downloader = downloader, modStore = modStore), backgroundScope)
+
+            // Update dep to 1.5.0 and mod-a to 2.0.0 (needs dep >= 1.2.0) concurrently.
+            store.updateAll()
+            advanceTimeBy(1000)
+            runCurrent()
+
+            assertEquals("2.0.0", verOf(store.state.value, "mod-a"))
+            assertEquals("1.5.0", verOf(store.state.value, "dep"))
+
+            // Now test Undo when two mods in the same profile share a newly installed dependency.
+            val freshDep = modWithVersions("fresh-dep", "Fresh Dep", ModVersion("1.0.0"))
+            val p1 =
+                modWithVersions(
+                    "p1",
+                    "P1",
+                    ModVersion("1.0.0", dependencies = listOf(PackageReference("fresh-dep"))),
+                )
+            val p2 =
+                modWithVersions(
+                    "p2",
+                    "P2",
+                    ModVersion("1.0.0", dependencies = listOf(PackageReference("fresh-dep"))),
+                )
+            val undoStore =
+                AppStore(
+                    AppState(
+                        catalog = listOf(freshDep, p1, p2),
+                        profiles = listOf(Profile("default", "Default")),
+                        profileId = "default",
+                        settings =
+                            SettingsValues(general = mapOf("autoDeps" to JsonPrimitive("true"))),
+                        connection = CatalogConnection(ConnectionKind.READY, 1L),
+                    ),
+                    fakeIo(),
+                    backgroundScope,
+                )
+            undoStore.install("p1")
+            advanceTimeBy(500)
+            runCurrent()
+            val p1UndoToast = undoStore.state.value.toasts.last { it.action == "Undo" }
+            undoStore.install("p2")
+            advanceTimeBy(500)
+            runCurrent()
+
+            // Undo p1 after p2 is installed and enabled: p1 leaves, fresh-dep stays ON for p2!
+            undoStore.runToast(p1UndoToast.id)
+            advanceTimeBy(500)
+            runCurrent()
+            assertNull(undoStore.state.value.installed["p1"])
+            assertNotNull(undoStore.state.value.installed["fresh-dep"])
+            assertTrue(isOn(undoStore.state.value, "fresh-dep"))
+            assertTrue(isOn(undoStore.state.value, "p2"))
+        }
 }

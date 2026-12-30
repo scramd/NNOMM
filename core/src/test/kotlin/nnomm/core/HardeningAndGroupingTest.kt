@@ -115,6 +115,29 @@ class HardeningAndGroupingTest {
             assertNull(firstGone.sizeKb)
             assertNull(secondGone.sizeKb)
             assertEquals(1, goneAttempts.get())
+
+            // A long Retry-After (>30s) returns immediately without sleeping on subsequent callers.
+            server.createContext("/hour.zip") { ex ->
+                ex.responseHeaders.add("Retry-After", "3600")
+                ex.sendResponseHeaders(429, -1)
+                ex.close()
+            }
+            server.createContext("/other-same-host.zip") { ex ->
+                ex.sendResponseHeaders(200, -1)
+                ex.close()
+            }
+            waited.clear()
+            source.metadata(
+                CatalogMod("hour", "Hour"),
+                ModVersion("1.0.0", downloadUrl = "http://127.0.0.1:$port/hour.zip"),
+            )
+            val otherMeta =
+                source.metadata(
+                    CatalogMod("other", "Other"),
+                    ModVersion("1.0.0", downloadUrl = "http://127.0.0.1:$port/other-same-host.zip"),
+                )
+            assertNull(otherMeta.sizeKb)
+            assertTrue(waited.isEmpty(), "Expected no inline sleep for >30s host cooldown, got $waited")
             source.shutdown()
         } finally {
             client.close()

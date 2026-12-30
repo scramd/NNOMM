@@ -208,11 +208,17 @@ class RealMetaSource(
     private fun hostKey(url: String): String =
         runCatching { java.net.URI(url).host?.lowercase() }.getOrNull().orEmpty()
 
-    private suspend fun awaitHostCooldown(host: String) {
-        val untilRef = hostCooldowns[host] ?: return
+    /**
+     * Waits for an active host cooldown if within [MAX_INLINE_RETRY_SLEEP_MILLIS]. Returns the
+     * cooldown deadline without sleeping if the remaining wait exceeds that cap.
+     */
+    private suspend fun awaitHostCooldown(host: String): Long? {
+        val untilRef = hostCooldowns[host] ?: return null
         while (true) {
-            val wait = untilRef.get() - nowMillis()
-            if (wait <= 0L) return
+            val until = untilRef.get()
+            val wait = until - nowMillis()
+            if (wait <= 0L) return null
+            if (wait > MAX_INLINE_RETRY_SLEEP_MILLIS) return until
             delayFn(wait)
         }
     }
@@ -249,15 +255,24 @@ class RealMetaSource(
                     val rawUrl = requireNotNull(version.downloadUrl)
                     val host = hostKey(rawUrl)
                     var value: CachedMeta? = null
-                    for (attempt in 0..maxRateLimitRetries) {
-                        awaitHostCooldown(host)
+                    var rateLimitRetries = 0
+                    while (true) {
+                        val tooLongUntil = awaitHostCooldown(host)
+                        if (tooLongUntil != null) {
+                            value = CachedMeta(retryAfter = tooLongUntil)
+                            break
+                        }
+                        var deferredByCooldown = false
                         value =
                             try {
                                 slots.withPermit {
                                     // Recheck without sleeping inside the semaphore if another
                                     // caller extended the host cooldown while we queued for a slot.
                                     val until = hostCooldowns[host]?.get() ?: 0L
-                                    if (until > nowMillis()) return@withPermit null
+                                    if (until > nowMillis()) {
+                                        deferredByCooldown = true
+                                        return@withPermit null
+                                    }
                                     val response = client.head(validateUrl(rawUrl))
                                     CachedMeta(
                                         response.headers["Content-Length"]?.toLongOrNull()?.let {
@@ -297,11 +312,12 @@ class RealMetaSource(
                                                 }
                                                 .updateAndGet { maxOf(it, until) }
                                             if (
-                                                attempt < maxRateLimitRetries &&
+                                                rateLimitRetries < maxRateLimitRetries &&
                                                     parsed <= MAX_INLINE_RETRY_SLEEP_MILLIS
-                                            )
+                                            ) {
+                                                rateLimitRetries++
                                                 null
-                                            else CachedMeta(retryAfter = until)
+                                            } else CachedMeta(retryAfter = until)
                                         } else {
                                             if (status == 429) {
                                                 hostCooldowns
@@ -320,7 +336,8 @@ class RealMetaSource(
                             } catch (_: Exception) {
                                 CachedMeta(retryAfter = nowMillis() + 300_000L)
                             }
-                        if (value != null) break
+                        if (value != null || (!deferredByCooldown && rateLimitRetries > maxRateLimitRetries))
+                            break
                     }
                     val resolved = value ?: CachedMeta(retryAfter = nowMillis() + 300_000L)
                     mutex.withLock {

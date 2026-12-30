@@ -879,7 +879,10 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
         synchronized(lock) {
             batchItems.any { (k, items) ->
                 k != exceptTargetKey && items.any { "${it.first}/${it.third}" == transferKey }
-            }
+            } ||
+                jobs.any { (k, job) ->
+                    k != exceptTargetKey && job.isActive && k.startsWith("$transferKey/")
+                }
         }
 
     private fun isVersionStoredLocally(s: AppState, id: String, v: String): Boolean =
@@ -1027,10 +1030,9 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                         )
                     }
                     val repairVer =
-                        dep.version
-                            ?: currentVer.ifEmpty {
-                                availableVersion(s, dep.id)?.version.orEmpty()
-                            }
+                        currentVer.ifEmpty {
+                            dep.version ?: availableVersion(s, dep.id)?.version.orEmpty()
+                        }
                     if (repairVer.isEmpty()) {
                         return Triple(
                             emptyList(),
@@ -1052,16 +1054,36 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
         previousDepStates: Map<String, ProfileMod>,
     ) {
         val current = state.value
+        val activeBatchDepIds =
+            synchronized(lock) { batchItems.values.flatten().map { it.first }.toSet() }
         val toUninstall =
             buildList {
                 add(targetId)
                 for (depId in newlyInstalledDeps) {
-                    val usedElsewhere =
+                    val usedInOtherProfile =
                         current.profiles.any { it.id != profileId && isOn(current, depId, it.id) }
-                    if (!usedElsewhere) add(depId)
+                    val usedInSameProfile =
+                        current.installed.keys.any { otherId ->
+                            otherId != targetId &&
+                                otherId !in newlyInstalledDeps &&
+                                isOn(current, otherId, profileId) &&
+                                dependencyClosure(current, otherId).any { it.id == depId }
+                        }
+                    val usedInActiveBatch = depId in activeBatchDepIds
+                    if (!usedInOtherProfile && !usedInSameProfile && !usedInActiveBatch) add(depId)
                 }
             }
-        val toTurnOffOnly = newlyInstalledDeps.filter { it !in toUninstall }
+        val toTurnOffOnly =
+            newlyInstalledDeps.filter { depId ->
+                depId !in toUninstall &&
+                    current.installed.keys.none { otherId ->
+                        otherId != targetId &&
+                            otherId !in newlyInstalledDeps &&
+                            isOn(current, otherId, profileId) &&
+                            dependencyClosure(current, otherId).any { it.id == depId }
+                    } &&
+                    depId !in activeBatchDepIds
+            }
         if (toTurnOffOnly.isNotEmpty() || previousDepStates.isNotEmpty()) {
             change { st ->
                 var next = st
@@ -1145,15 +1167,39 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                         toast("Version $targetVersion is not available")
                         return@background
                     }
+                    var conflictMessage: String? = null
                     change { st ->
                         if (
                             st.profiles.none { it.id == p } ||
                                 (kind == DownloadKind.UPDATE && id !in st.installed)
                         )
                             return@change st
+                        for (dep in depPlans) {
+                            val existingDep = st.installed[dep.id] ?: continue
+                            val existingVer = verOf(st, dep.id, p).orEmpty()
+                            if (compareVersions(dep.version, existingVer) > 0) {
+                                if (packManaged(st, dep.id, p)) {
+                                    conflictMessage =
+                                        "${st.mod(id).name} needs ${st.mod(dep.id).name} ${dep.version}, which is set by the modpack."
+                                    return@change st
+                                }
+                                if (isPinned(st, dep.id, p)) {
+                                    conflictMessage =
+                                        "${st.mod(id).name} needs ${st.mod(dep.id).name} ${dep.version}, but you keep $existingVer."
+                                    return@change st
+                                }
+                            }
+                        }
                         var next = st
                         for (dep in depPlans) {
-                            val wasMissing = dep.id !in next.installed
+                            val existingDep = next.installed[dep.id]
+                            val wasMissing = existingDep == null
+                            val existingVer = verOf(next, dep.id, p).orEmpty()
+                            val keepExistingVer =
+                                existingDep != null &&
+                                    !existingDep.fileMissing &&
+                                    existingVer.isNotEmpty() &&
+                                    compareVersions(existingVer, dep.version) >= 0
                             val shouldEnable =
                                 kind == DownloadKind.INSTALL || (wasMissing && isOn(st, id, p))
                             next =
@@ -1162,7 +1208,7 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                                     dep.id,
                                     p,
                                     on = if (shouldEnable) true else null,
-                                    version = dep.version,
+                                    version = if (keepExistingVer) existingVer else dep.version,
                                 )
                         }
                         if (kind == DownloadKind.INSTALL) {
@@ -1179,6 +1225,10 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                             version = targetVersion,
                             pinned = pinned,
                         )
+                    }
+                    conflictMessage?.let {
+                        toast(it)
+                        return@background
                     }
                     applyAndSave(
                         allowLoader = kind == DownloadKind.INSTALL && p == state.value.profileId
@@ -1197,7 +1247,9 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
             }
             val downloadItems =
                 allItems.filter {
-                    it.kind == DownloadKind.REPAIR || !isVersionStoredLocally(s, it.id, it.version)
+                    it.id == id ||
+                        it.kind == DownloadKind.REPAIR ||
+                        !isVersionStoredLocally(s, it.id, it.version)
                 }
             val newDownloads =
                 downloadItems.map { item ->
@@ -1209,6 +1261,7 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                         quiet = if (item.id == id) quiet else true,
                         withDependencies = if (item.id == id) depIds else emptyList(),
                         pinned = if (item.id == id) pinned else null,
+                        atomic = true,
                     )
                 }
             val downloadTriples = newDownloads.map { Triple(it.id, it.profile, it.version) }.toSet()
@@ -1337,6 +1390,7 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                             return@launch
                         }
                         var finished = false
+                        var commitConflict: String? = null
                         val committedNewDeps = mutableListOf<String>()
                         val committedPrevDeps = mutableMapOf<String, ProfileMod>()
                         change { st ->
@@ -1356,6 +1410,42 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                                         }
                                 )
                             }
+                            for (dep in depPlans) {
+                                val existingDep = st.installed[dep.id] ?: continue
+                                val existingVer = verOf(st, dep.id, p).orEmpty()
+                                if (compareVersions(dep.version, existingVer) > 0) {
+                                    if (packManaged(st, dep.id, p)) {
+                                        commitConflict =
+                                            "${st.mod(id).name} needs ${st.mod(dep.id).name} ${dep.version}, which is set by the modpack."
+                                        return@change st.copy(
+                                            downloads =
+                                                st.downloads.filterNot { d ->
+                                                    Triple(d.id, d.profile, d.version) in
+                                                        downloadTriples &&
+                                                        !isRowUsedByOtherBatch(
+                                                            Triple(d.id, d.profile, d.version),
+                                                            targetKey,
+                                                        )
+                                                }
+                                        )
+                                    }
+                                    if (isPinned(st, dep.id, p)) {
+                                        commitConflict =
+                                            "${st.mod(id).name} needs ${st.mod(dep.id).name} ${dep.version}, but you keep $existingVer."
+                                        return@change st.copy(
+                                            downloads =
+                                                st.downloads.filterNot { d ->
+                                                    Triple(d.id, d.profile, d.version) in
+                                                        downloadTriples &&
+                                                        !isRowUsedByOtherBatch(
+                                                            Triple(d.id, d.profile, d.version),
+                                                            targetKey,
+                                                        )
+                                                }
+                                        )
+                                    }
+                                }
+                            }
                             finished = true
                             committedNewDeps.clear()
                             committedPrevDeps.clear()
@@ -1363,6 +1453,12 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                             for (dep in depPlans) {
                                 val existingDep = next.installed[dep.id]
                                 val wasMissing = existingDep == null
+                                val existingVer = verOf(next, dep.id, p).orEmpty()
+                                val keepExistingVer =
+                                    existingDep != null &&
+                                        !existingDep.fileMissing &&
+                                        existingVer.isNotEmpty() &&
+                                        compareVersions(existingVer, dep.version) >= 0
                                 if (wasMissing) committedNewDeps += dep.id
                                 else {
                                     val prev =
@@ -1373,15 +1469,16 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                                 val shouldEnable =
                                     kind == DownloadKind.INSTALL ||
                                         (wasMissing && isOn(st, id, p))
+                                val chosenVersion = if (keepExistingVer) existingVer else dep.version
                                 val baseDep =
                                     existingDep
                                         ?: InstalledMod(
                                             dep.id,
-                                            versions = setOf(dep.version),
-                                            defaultVersion = dep.version,
+                                            versions = setOf(chosenVersion),
+                                            defaultVersion = chosenVersion,
                                             profiles =
                                                 next.profiles.associate {
-                                                    it.id to ProfileMod(false, dep.version)
+                                                    it.id to ProfileMod(false, chosenVersion)
                                                 },
                                         )
                                 next =
@@ -1394,7 +1491,7 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                                         dep.id,
                                         p,
                                         on = if (shouldEnable) true else null,
-                                        version = dep.version,
+                                        version = chosenVersion,
                                     )
                             }
                             if (kind == DownloadKind.INSTALL) {
@@ -1455,6 +1552,10 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                                     }
                             )
                         }
+                        commitConflict?.let {
+                            toast(it)
+                            return@launch
+                        }
                         if (finished && !quiet) {
                             if (kind == DownloadKind.UPDATE)
                                 toast(
@@ -1485,27 +1586,26 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
             jobs[targetKey] = job
             batchItems[targetKey] = downloadTriples
             job.invokeOnCompletion { cause ->
-                var removedRows: Set<Triple<String, String, String>> = emptySet()
                 synchronized(lock) {
                     if (jobs[targetKey] === job) {
                         jobs.remove(targetKey)
                         batchItems.remove(targetKey)
                         if (cause is CancellationException) {
-                            removedRows =
+                            val removedRows =
                                 downloadTriples
                                     .filter { !isRowUsedByOtherBatch(it, targetKey) }
                                     .toSet()
-                        }
-                    }
-                }
-                if (removedRows.isNotEmpty()) {
-                    change { st ->
-                        st.copy(
-                            downloads =
-                                st.downloads.filterNot {
-                                    Triple(it.id, it.profile, it.version) in removedRows
+                            if (removedRows.isNotEmpty()) {
+                                change { st ->
+                                    st.copy(
+                                        downloads =
+                                            st.downloads.filterNot {
+                                                Triple(it.id, it.profile, it.version) in removedRows
+                                            }
+                                    )
                                 }
-                        )
+                            }
+                        }
                     }
                 }
             }
@@ -3184,6 +3284,7 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
         val parent =
             current.firstOrNull {
                 it.error != null &&
+                    it.atomic &&
                     it.id != row.id &&
                     it.profile == row.profile &&
                     row.id in it.withDependencies &&
@@ -3201,7 +3302,7 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
             )
             return
         }
-        if (row.kind in setOf(DownloadKind.INSTALL, DownloadKind.UPDATE)) {
+        if (row.atomic && row.kind in setOf(DownloadKind.INSTALL, DownloadKind.UPDATE)) {
             queueAtomic(row.id, row.kind, row.profile, row.version, row.quiet, row.pinned)
         } else {
             queue(row.id, row.kind, row.profile, row.version, row.quiet)
