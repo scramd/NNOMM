@@ -1,3 +1,5 @@
+> **This project has moved to [NOMAD](https://github.com/scramd/NOMAD).** Development continues there.
+
 # NNOMM
 
 New Nuclear Option Mod Manager (NNOMM) lets you find, install and update mods for [Nuclear Option](https://store.steampowered.com/app/2168680/Nuclear_Option/). Keep a multiplayer profile for your squad and a separate one for trying new mods. Share either as a modpack.
