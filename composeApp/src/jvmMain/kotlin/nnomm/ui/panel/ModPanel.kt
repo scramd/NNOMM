@@ -68,7 +68,8 @@ fun ModPanel(ref: PanelRef) {
         }
         wasInstalled = installed != null
     }
-    val latest = mod.newestRelease
+    val available = availableVersion(state, mod.id)
+    val latest = available ?: mod.newestRelease
     val version = verOf(state, mod.id) ?: latest?.version.orEmpty()
     val multi = state.settings.bool("showProfiles") && state.profiles.size > 1
     val profile = state.profile()
@@ -111,9 +112,9 @@ fun ModPanel(ref: PanelRef) {
                         }
                     installed.fileMissing && mod.localFile == null ->
                         Button("Repair", { model.store.repair(mod.id) }, kind = ButtonKind.Line)
-                    hasUpdate(state, mod.id) ->
+                    hasUpdate(state, mod.id) && available != null ->
                         Button(
-                            "Update to ${latest?.version}",
+                            "Update to ${available.version}",
                             { model.store.update(mod.id) },
                             kind = ButtonKind.Upd,
                             size = ControlSize.Large,
