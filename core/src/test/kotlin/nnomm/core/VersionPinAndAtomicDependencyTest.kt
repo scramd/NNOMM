@@ -727,5 +727,113 @@ class VersionPinAndAtomicDependencyTest {
             assertNull(chainStore.state.value.installed["chain-p"])
             assertFalse(isOn(chainStore.state.value, "chain-a"))
             assertFalse(isOn(chainStore.state.value, "chain-b"))
+
+            // Undo of P -> pre-existing OFF A -> newly installed B removes B and turns A off.
+            val newLeafB = modWithVersions("leaf-b", "Leaf B", ModVersion("1.0.0"))
+            val offMidA =
+                modWithVersions(
+                    "mid-a",
+                    "Mid A",
+                    ModVersion("1.0.0", dependencies = listOf(PackageReference("leaf-b"))),
+                )
+            val rootP =
+                modWithVersions(
+                    "root-p",
+                    "Root P",
+                    ModVersion("1.0.0", dependencies = listOf(PackageReference("mid-a"))),
+                )
+            val mixedNewStore =
+                AppStore(
+                    AppState(
+                        catalog = listOf(newLeafB, offMidA, rootP),
+                        profiles = listOf(Profile("default", "Default")),
+                        profileId = "default",
+                        installed =
+                            mapOf(
+                                "mid-a" to
+                                    InstalledMod(
+                                        "mid-a",
+                                        versions = setOf("1.0.0"),
+                                        defaultVersion = "1.0.0",
+                                        profiles = mapOf("default" to ProfileMod(false, "1.0.0")),
+                                    )
+                            ),
+                        settings =
+                            SettingsValues(general = mapOf("autoDeps" to JsonPrimitive("true"))),
+                        connection = CatalogConnection(ConnectionKind.READY, 1L),
+                    ),
+                    fakeIo(),
+                    backgroundScope,
+                )
+            mixedNewStore.install("root-p")
+            advanceTimeBy(500)
+            runCurrent()
+            assertTrue(isOn(mixedNewStore.state.value, "root-p"))
+            assertTrue(isOn(mixedNewStore.state.value, "mid-a"))
+            assertTrue(isOn(mixedNewStore.state.value, "leaf-b"))
+            mixedNewStore.undo()
+            advanceTimeBy(500)
+            runCurrent()
+            assertNull(mixedNewStore.state.value.installed["root-p"])
+            assertFalse(isOn(mixedNewStore.state.value, "mid-a"))
+            assertNull(mixedNewStore.state.value.installed["leaf-b"])
+
+            // Undo of P -> upgraded OFF A (1.0 -> 2.0) -> pre-existing OFF B restores BOTH.
+            val upB = modWithVersions("up-b", "Up B", ModVersion("1.0.0"))
+            val upA =
+                modWithVersions(
+                    "up-a",
+                    "Up A",
+                    ModVersion("1.0.0"),
+                    ModVersion("2.0.0", dependencies = listOf(PackageReference("up-b"))),
+                )
+            val upP =
+                modWithVersions(
+                    "up-p",
+                    "Up P",
+                    ModVersion("1.0.0", dependencies = listOf(PackageReference("up-a", "2.0.0"))),
+                )
+            val mixedUpgradeStore =
+                AppStore(
+                    AppState(
+                        catalog = listOf(upB, upA, upP),
+                        profiles = listOf(Profile("default", "Default")),
+                        profileId = "default",
+                        installed =
+                            mapOf(
+                                "up-a" to
+                                    InstalledMod(
+                                        "up-a",
+                                        versions = setOf("1.0.0"),
+                                        defaultVersion = "1.0.0",
+                                        profiles = mapOf("default" to ProfileMod(false, "1.0.0")),
+                                    ),
+                                "up-b" to
+                                    InstalledMod(
+                                        "up-b",
+                                        versions = setOf("1.0.0"),
+                                        defaultVersion = "1.0.0",
+                                        profiles = mapOf("default" to ProfileMod(false, "1.0.0")),
+                                    ),
+                            ),
+                        settings =
+                            SettingsValues(general = mapOf("autoDeps" to JsonPrimitive("true"))),
+                        connection = CatalogConnection(ConnectionKind.READY, 1L),
+                    ),
+                    fakeIo(),
+                    backgroundScope,
+                )
+            mixedUpgradeStore.install("up-p")
+            advanceTimeBy(500)
+            runCurrent()
+            assertEquals("2.0.0", verOf(mixedUpgradeStore.state.value, "up-a"))
+            assertTrue(isOn(mixedUpgradeStore.state.value, "up-b"))
+            mixedUpgradeStore.undo()
+            advanceTimeBy(500)
+            runCurrent()
+            assertNull(mixedUpgradeStore.state.value.installed["up-p"])
+            assertEquals("1.0.0", verOf(mixedUpgradeStore.state.value, "up-a"))
+            assertFalse(isOn(mixedUpgradeStore.state.value, "up-a"))
+            assertFalse(isOn(mixedUpgradeStore.state.value, "up-b"))
         }
 }

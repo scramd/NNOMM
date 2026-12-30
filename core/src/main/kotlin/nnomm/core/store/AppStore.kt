@@ -512,7 +512,7 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                     game.loaderVersion == "5.4.23.4" &&
                     game.loaderComplete
             )
-                toast(loaderInstalledMessage(game))
+                announceLoaderInstalled(game)
         }
         val plan = gamePlan(snapshot)
         io.gameFolder.apply(plan)
@@ -985,14 +985,16 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
         currentCoroutineContext().ensureActive()
     }
 
-    private fun loaderInstalledMessage(game: GameInfo): String {
-        val base = "Installed the mod loader BepInEx 5.4.23.4."
-        if (!System.getProperty("os.name").startsWith("Linux", true))
-            return "$base Mods need it to run."
-        return if (game.platform == GamePlatform.LINUX_NATIVE)
-            "$base Set ./run_bepinex.sh %command% in Steam launch options so mods load."
-        else
-            "$base Set WINEDLLOVERRIDES=\"winhttp.dll=n,b\" %command% in Steam launch options so mods load."
+    private fun announceLoaderInstalled(game: GameInfo) {
+        toast("Installed the mod loader BepInEx 5.4.23.4. Mods need it to run.")
+        if (System.getProperty("os.name").startsWith("Linux", true)) {
+            toast(
+                if (game.platform == GamePlatform.LINUX_NATIVE)
+                    "For mods on native Linux, set ./run_bepinex.sh %command% in this game's Steam launch options."
+                else
+                    "For mods under Proton, set WINEDLLOVERRIDES=\"winhttp.dll=n,b\" %command% in this game's Steam launch options."
+            )
+        }
     }
 
     private fun resolveDependencyPlan(
@@ -1106,11 +1108,15 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                     batchAllDeps.values.filter { it.first == profileId }.flatMap { it.second })
                     .toSet()
             }
-        fun neededBySameProfile(st: AppState, depId: String): Boolean {
+        fun neededBySameProfile(
+            st: AppState,
+            depId: String,
+            excludedIds: Set<String> = emptySet(),
+        ): Boolean {
             val preExisting = preExistingDependentsByDep[depId].orEmpty()
             return st.installed.keys.any { otherId ->
                 otherId != targetId &&
-                    otherId !in newlyInstalledDeps &&
+                    otherId !in excludedIds &&
                     otherId !in preExisting &&
                     isOn(st, otherId, profileId) &&
                     dependencyClosure(st, otherId, verOf(st, otherId, profileId)).any {
@@ -1118,47 +1124,75 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                     }
             }
         }
-        val toUninstall =
-            buildList {
-                add(targetId)
-                for (depId in newlyInstalledDeps) {
-                    val usedInOtherProfile =
-                        current.profiles.any { it.id != profileId && isOn(current, depId, it.id) }
-                    val usedInSameProfile = neededBySameProfile(current, depId)
-                    val usedInActiveBatch = depId in activeBatchDepIdsAllProfiles
-                    if (!usedInOtherProfile && !usedInSameProfile && !usedInActiveBatch) add(depId)
-                }
-            }
-        val toTurnOffOnly =
-            newlyInstalledDeps.filter { depId ->
-                depId !in toUninstall &&
-                    !neededBySameProfile(current, depId) &&
-                    depId !in activeBatchDepIdsThisProfile
-            }
-        if (toTurnOffOnly.isNotEmpty() || previousDepStates.isNotEmpty()) {
+        // First restore pre-existing dependencies in a fixed-point loop so arbitrary mixed upgrade
+        // and enable chains (e.g. P -> upgraded A -> enabled B) restore dependents before deps.
+        val newDepSet = newlyInstalledDeps.toSet()
+        if (previousDepStates.isNotEmpty()) {
             change { st ->
                 var next = st
-                for (depId in toTurnOffOnly) {
-                    next = setProfileMod(next, depId, profileId, on = false)
-                }
-                // Restore dependents before their dependencies so a chain (P -> A -> B) turns off cleanly.
-                for ((depId, prev) in previousDepStates.entries.reversed()) {
-                    if (depId !in next.installed) continue
-                    if (depId in activeBatchDepIdsThisProfile || neededBySameProfile(next, depId))
-                        continue
-                    val nowState = next.installed[depId]?.profiles?.get(profileId)
-                    if (nowState != committedDepStates[depId]) continue
-                    next =
-                        setProfileMod(
-                            next,
-                            depId,
-                            profileId,
-                            on = prev.on,
-                            version = prev.version,
-                            pinned = prev.pinned,
-                        )
+                val remaining = previousDepStates.toMutableMap()
+                var progress = true
+                while (progress && remaining.isNotEmpty()) {
+                    progress = false
+                    val ready =
+                        remaining.entries.filter { (depId, _) ->
+                            depId in next.installed &&
+                                depId !in activeBatchDepIdsThisProfile &&
+                                !neededBySameProfile(next, depId, excludedIds = newDepSet) &&
+                                next.installed[depId]?.profiles?.get(profileId) ==
+                                    committedDepStates[depId]
+                        }
+                    for ((depId, prev) in ready) {
+                        next =
+                            setProfileMod(
+                                next,
+                                depId,
+                                profileId,
+                                on = prev.on,
+                                version = prev.version,
+                                pinned = prev.pinned,
+                            )
+                        remaining.remove(depId)
+                        progress = true
+                    }
                 }
                 next
+            }
+        }
+        // Then compute newly installed dependencies to uninstall or turn off from the restored state,
+        // also via fixed-point so transitive chains (P -> A -> new B) are cleaned up completely.
+        val afterRestore = state.value
+        val toUninstall = mutableListOf(targetId)
+        val pendingNew = newlyInstalledDeps.toMutableSet()
+        val toTurnOffOnly = mutableSetOf<String>()
+        var changed = true
+        while (changed && pendingNew.isNotEmpty()) {
+            changed = false
+            val excluded = toUninstall.toSet() + toTurnOffOnly
+            for (depId in pendingNew.toList()) {
+                val usedInSameProfile =
+                    neededBySameProfile(afterRestore, depId, excludedIds = excluded)
+                if (usedInSameProfile) continue
+                val usedInOtherProfile =
+                    afterRestore.profiles.any {
+                        it.id != profileId && isOn(afterRestore, depId, it.id)
+                    }
+                if (!usedInOtherProfile && depId !in activeBatchDepIdsAllProfiles) {
+                    toUninstall += depId
+                    pendingNew.remove(depId)
+                    changed = true
+                } else if (depId !in activeBatchDepIdsThisProfile) {
+                    toTurnOffOnly += depId
+                    pendingNew.remove(depId)
+                    changed = true
+                }
+            }
+        }
+        if (toTurnOffOnly.isNotEmpty()) {
+            change { st ->
+                toTurnOffOnly.fold(st) { acc, depId ->
+                    setProfileMod(acc, depId, profileId, on = false)
+                }
             }
         }
         uninstallSilently(toUninstall)
@@ -2929,7 +2963,7 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                 val game = io.gameFolder.inspect(folder)
                 change { it.copy(game = game) }
                 if (game.loaderPresent && game.loaderVersion == "5.4.23.4" && game.loaderComplete)
-                    toast(loaderInstalledMessage(game))
+                    announceLoaderInstalled(game)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 io.logger.error("install loader", e)
