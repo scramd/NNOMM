@@ -1162,21 +1162,30 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
         // (including pre-existing deps that stayed ON) can be uninstalled or turned off cleanly.
         val afterRestore = state.value
         val newDepSet = newlyInstalledDeps.toSet()
+        val retainedNewRoots =
+            newlyInstalledDeps.filter { depId ->
+                val preExisting = preExistingDependentsByDep[depId].orEmpty()
+                val stayingRoots =
+                    afterRestore.installed.keys
+                        .filter { otherId ->
+                            otherId != targetId &&
+                                otherId !in newDepSet &&
+                                otherId !in preExisting &&
+                                isOn(afterRestore, otherId, profileId)
+                        }
+                        .map { it to verOf(afterRestore, it, profileId) } +
+                        activeBatchDepIdsThisProfile.map { it to verOf(afterRestore, it, profileId) }
+                depId in reachableFrom(afterRestore, stayingRoots)
+            }
+        val retainedNewClosure =
+            reachableFrom(
+                afterRestore,
+                retainedNewRoots.map { it to verOf(afterRestore, it, profileId) },
+            )
         val toUninstall = mutableListOf(targetId)
         val toTurnOffOnly = mutableListOf<String>()
         for (depId in newlyInstalledDeps) {
-            val preExisting = preExistingDependentsByDep[depId].orEmpty()
-            val stayingRoots =
-                afterRestore.installed.keys
-                    .filter { otherId ->
-                        otherId != targetId &&
-                            otherId !in newDepSet &&
-                            otherId !in preExisting &&
-                            isOn(afterRestore, otherId, profileId)
-                    }
-                    .map { it to verOf(afterRestore, it, profileId) } +
-                    activeBatchDepIdsThisProfile.map { it to verOf(afterRestore, it, profileId) }
-            if (depId in reachableFrom(afterRestore, stayingRoots)) continue
+            if (depId in retainedNewClosure) continue
             val usedInOtherProfile =
                 afterRestore.profiles.any {
                     it.id != profileId && isOn(afterRestore, depId, it.id)
