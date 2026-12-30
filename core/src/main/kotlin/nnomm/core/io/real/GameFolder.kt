@@ -230,19 +230,26 @@ class RealGameFolder(
             // A pending install or repair expects its own files too, even before the
             // archive list is written. Completeness stays physical: present files count.
             val pending = pendingLoader(game)
-            val platformBootstrapPresent =
-                if (platform == GamePlatform.LINUX_NATIVE)
-                    safe(game, "libdoorstop.so").isRegularFile() &&
-                        safe(game, "run_bepinex.sh").isRegularFile()
-                else safe(game, "winhttp.dll").isRegularFile()
+            val switchedPlatformMissingBootstrap =
+                when (platform) {
+                    GamePlatform.LINUX_NATIVE ->
+                        present &&
+                            !(safe(game, "libdoorstop.so").isRegularFile() &&
+                                safe(game, "run_bepinex.sh").isRegularFile())
+                    GamePlatform.WINDOWS ->
+                        present &&
+                            !safe(game, "winhttp.dll").isRegularFile() &&
+                            (safe(game, "libdoorstop.so").isRegularFile() ||
+                                safe(game, "run_bepinex.sh").isRegularFile())
+                }
             val complete =
-                (!present || platformBootstrapPresent) &&
+                !switchedPlatformMissingBootstrap &&
                     (hashes.isEmpty() || archive.all { safe(game, it).isRegularFile() }) &&
                     (pending?.archiveFiles.orEmpty() + pending?.hashes.orEmpty().keys).all {
                         safe(game, it).isRegularFile()
                     }
             val resumeAllowed =
-                (hashes.isNotEmpty() || (present && !platformBootstrapPresent)) &&
+                (hashes.isNotEmpty() || switchedPlatformMissingBootstrap) &&
                     loaderVersion == "5.4.23.4" &&
                     changedLoaderBinaries(game).isEmpty() &&
                     hashes.filterKeys(::isLoaderBinary).all { (name, hash) ->
