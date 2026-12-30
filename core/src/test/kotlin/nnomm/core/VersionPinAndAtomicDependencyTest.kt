@@ -670,5 +670,62 @@ class VersionPinAndAtomicDependencyTest {
             assertNotNull(inflightStore.state.value.installed["fresh-dep"])
             assertTrue(isOn(inflightStore.state.value, "fresh-dep"))
             assertTrue(isOn(inflightStore.state.value, "p2"))
+
+            // Undo of a transitive dependency chain (P -> A -> B, A & B pre-installed OFF) turns BOTH off.
+            val depB = modWithVersions("chain-b", "Chain B", ModVersion("1.0.0"))
+            val depA =
+                modWithVersions(
+                    "chain-a",
+                    "Chain A",
+                    ModVersion("1.0.0", dependencies = listOf(PackageReference("chain-b"))),
+                )
+            val topP =
+                modWithVersions(
+                    "chain-p",
+                    "Chain P",
+                    ModVersion("1.0.0", dependencies = listOf(PackageReference("chain-a"))),
+                )
+            val chainStore =
+                AppStore(
+                    AppState(
+                        catalog = listOf(depB, depA, topP),
+                        profiles = listOf(Profile("default", "Default")),
+                        profileId = "default",
+                        installed =
+                            mapOf(
+                                "chain-b" to
+                                    InstalledMod(
+                                        "chain-b",
+                                        versions = setOf("1.0.0"),
+                                        defaultVersion = "1.0.0",
+                                        profiles = mapOf("default" to ProfileMod(false, "1.0.0")),
+                                    ),
+                                "chain-a" to
+                                    InstalledMod(
+                                        "chain-a",
+                                        versions = setOf("1.0.0"),
+                                        defaultVersion = "1.0.0",
+                                        profiles = mapOf("default" to ProfileMod(false, "1.0.0")),
+                                    ),
+                            ),
+                        settings =
+                            SettingsValues(general = mapOf("autoDeps" to JsonPrimitive("true"))),
+                        connection = CatalogConnection(ConnectionKind.READY, 1L),
+                    ),
+                    fakeIo(),
+                    backgroundScope,
+                )
+            chainStore.install("chain-p")
+            advanceTimeBy(500)
+            runCurrent()
+            assertTrue(isOn(chainStore.state.value, "chain-p"))
+            assertTrue(isOn(chainStore.state.value, "chain-a"))
+            assertTrue(isOn(chainStore.state.value, "chain-b"))
+            chainStore.undo()
+            advanceTimeBy(500)
+            runCurrent()
+            assertNull(chainStore.state.value.installed["chain-p"])
+            assertFalse(isOn(chainStore.state.value, "chain-a"))
+            assertFalse(isOn(chainStore.state.value, "chain-b"))
         }
 }

@@ -512,7 +512,7 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                     game.loaderVersion == "5.4.23.4" &&
                     game.loaderComplete
             )
-                toast("Installed the mod loader BepInEx 5.4.23.4. Mods need it to run.")
+                toast(loaderInstalledMessage(game))
         }
         val plan = gamePlan(snapshot)
         io.gameFolder.apply(plan)
@@ -985,12 +985,22 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
         currentCoroutineContext().ensureActive()
     }
 
+    private fun loaderInstalledMessage(game: GameInfo): String {
+        val base = "Installed the mod loader BepInEx 5.4.23.4."
+        if (!System.getProperty("os.name").startsWith("Linux", true))
+            return "$base Mods need it to run."
+        return if (game.platform == GamePlatform.LINUX_NATIVE)
+            "$base Set ./run_bepinex.sh %command% in Steam launch options so mods load."
+        else
+            "$base Set WINEDLLOVERRIDES=\"winhttp.dll=n,b\" %command% in Steam launch options so mods load."
+    }
+
     private fun resolveDependencyPlan(
         s: AppState,
         id: String,
         targetVersion: String,
         p: String,
-    ): Triple<List<DepPlan>, List<String>, String?> {
+    ): Triple<List<DepPlan>, List<PackageReference>, String?> {
         if (!s.settings.bool("autoDeps", p)) return Triple(emptyList(), emptyList(), null)
         val deps = dependencyClosure(s, id, targetVersion)
         val plans = mutableListOf<DepPlan>()
@@ -1049,7 +1059,30 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                 }
             }
         }
-        return Triple(plans, deps.map { it.id }, null)
+        return Triple(plans, deps, null)
+    }
+
+    private fun unplannedDependencyError(
+        st: AppState,
+        parentId: String,
+        p: String,
+        allDeps: List<PackageReference>,
+        plannedDepIds: Set<String>,
+    ): String? {
+        for (dep in allDeps) {
+            if (dep.id in plannedDepIds) continue
+            val existing = st.installed[dep.id]
+            if (existing == null || existing.fileMissing) {
+                return "Could not finish ${st.mod(parentId).name}: required mod ${st.mod(dep.id).name} is missing."
+            }
+            if (dep.version != null) {
+                val currentVer = verOf(st, dep.id, p).orEmpty()
+                if (compareVersions(currentVer, dep.version) < 0) {
+                    return "Could not finish ${st.mod(parentId).name}: required mod ${st.mod(dep.id).name} is now on $currentVer instead of ${dep.version}."
+                }
+            }
+        }
+        return null
     }
 
     private fun undoAtomicInstall(
@@ -1058,23 +1091,33 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
         newlyInstalledDeps: List<String>,
         previousDepStates: Map<String, ProfileMod>,
         committedDepStates: Map<String, ProfileMod>,
+        preExistingDependentsByDep: Map<String, Set<String>>,
     ) {
         val current = state.value
-        val activeBatchDepIds =
+        val activeBatchDepIdsAllProfiles =
             synchronized(lock) {
                 (batchItems.values.flatten().map { it.first } +
                     batchAllDeps.values.flatMap { it.second })
                     .toSet()
             }
-        fun neededBySameProfile(st: AppState, depId: String): Boolean =
-            st.installed.keys.any { otherId ->
+        val activeBatchDepIdsThisProfile =
+            synchronized(lock) {
+                (batchItems.values.flatten().filter { it.second == profileId }.map { it.first } +
+                    batchAllDeps.values.filter { it.first == profileId }.flatMap { it.second })
+                    .toSet()
+            }
+        fun neededBySameProfile(st: AppState, depId: String): Boolean {
+            val preExisting = preExistingDependentsByDep[depId].orEmpty()
+            return st.installed.keys.any { otherId ->
                 otherId != targetId &&
                     otherId !in newlyInstalledDeps &&
+                    otherId !in preExisting &&
                     isOn(st, otherId, profileId) &&
                     dependencyClosure(st, otherId, verOf(st, otherId, profileId)).any {
                         it.id == depId
                     }
             }
+        }
         val toUninstall =
             buildList {
                 add(targetId)
@@ -1082,7 +1125,7 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                     val usedInOtherProfile =
                         current.profiles.any { it.id != profileId && isOn(current, depId, it.id) }
                     val usedInSameProfile = neededBySameProfile(current, depId)
-                    val usedInActiveBatch = depId in activeBatchDepIds
+                    val usedInActiveBatch = depId in activeBatchDepIdsAllProfiles
                     if (!usedInOtherProfile && !usedInSameProfile && !usedInActiveBatch) add(depId)
                 }
             }
@@ -1090,7 +1133,7 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
             newlyInstalledDeps.filter { depId ->
                 depId !in toUninstall &&
                     !neededBySameProfile(current, depId) &&
-                    depId !in activeBatchDepIds
+                    depId !in activeBatchDepIdsThisProfile
             }
         if (toTurnOffOnly.isNotEmpty() || previousDepStates.isNotEmpty()) {
             change { st ->
@@ -1098,9 +1141,11 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                 for (depId in toTurnOffOnly) {
                     next = setProfileMod(next, depId, profileId, on = false)
                 }
-                for ((depId, prev) in previousDepStates) {
+                // Restore dependents before their dependencies so a chain (P -> A -> B) turns off cleanly.
+                for ((depId, prev) in previousDepStates.entries.reversed()) {
                     if (depId !in next.installed) continue
-                    if (depId in activeBatchDepIds || neededBySameProfile(next, depId)) continue
+                    if (depId in activeBatchDepIdsThisProfile || neededBySameProfile(next, depId))
+                        continue
                     val nowState = next.installed[depId]?.profiles?.get(profileId)
                     if (nowState != committedDepStates[depId]) continue
                     next =
@@ -1130,7 +1175,8 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
         require(kind == DownloadKind.INSTALL || kind == DownloadKind.UPDATE)
         synchronized(lock) {
             val s = state.value
-            val (depPlans, allDepIds, planError) = resolveDependencyPlan(s, id, targetVersion, p)
+            val (depPlans, allDeps, planError) = resolveDependencyPlan(s, id, targetVersion, p)
+            val allDepIds = allDeps.map { it.id }
             if (planError != null) {
                 toast(planError)
                 return false
@@ -1185,12 +1231,9 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                         )
                             return@change st
                         val plannedDepIds = depPlans.map { it.id }.toSet()
-                        for (depId in allDepIds) {
-                            if (depId !in plannedDepIds && depId !in st.installed) {
-                                conflictMessage =
-                                    "Could not finish ${st.mod(id).name}: required mod ${st.mod(depId).name} was removed."
-                                return@change st
-                            }
+                        unplannedDependencyError(st, id, p, allDeps, plannedDepIds)?.let {
+                            conflictMessage = it
+                            return@change st
                         }
                         for (dep in depPlans) {
                             val existingDep = st.installed[dep.id] ?: continue
@@ -1416,6 +1459,7 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                         val committedNewDeps = mutableListOf<String>()
                         val committedPrevDeps = mutableMapOf<String, ProfileMod>()
                         val committedAfterDeps = mutableMapOf<String, ProfileMod>()
+                        val preExistingDepUsers = mutableMapOf<String, Set<String>>()
                         change { st ->
                             if (
                                 st.profiles.none { it.id == p } ||
@@ -1447,12 +1491,8 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                                 )
                             }
                             val plannedDepIds = depPlans.map { it.id }.toSet()
-                            for (depId in allDepIds) {
-                                if (depId !in plannedDepIds && depId !in st.installed) {
-                                    return@change abortWith(
-                                        "Could not finish ${st.mod(id).name}: required mod ${st.mod(depId).name} was removed."
-                                    )
-                                }
+                            unplannedDependencyError(st, id, p, allDeps, plannedDepIds)?.let {
+                                return@change abortWith(it)
                             }
                             for (dep in depPlans) {
                                 val existingDep = st.installed[dep.id] ?: continue
@@ -1478,6 +1518,22 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                             committedNewDeps.clear()
                             committedPrevDeps.clear()
                             committedAfterDeps.clear()
+                            preExistingDepUsers.clear()
+                            for (depId in allDepIds) {
+                                preExistingDepUsers[depId] =
+                                    st.installed.keys
+                                        .filter { otherId ->
+                                            otherId != id &&
+                                                isOn(st, otherId, p) &&
+                                                dependencyClosure(
+                                                        st,
+                                                        otherId,
+                                                        verOf(st, otherId, p),
+                                                    )
+                                                    .any { it.id == depId }
+                                        }
+                                        .toSet()
+                            }
                             var next = st
                             for (dep in depPlans) {
                                 val existingDep = next.installed[dep.id]
@@ -1604,6 +1660,7 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                                 val undoNewDeps = committedNewDeps.toList()
                                 val undoPrevDeps = committedPrevDeps.toMap()
                                 val undoAfterDeps = committedAfterDeps.toMap()
+                                val undoPreExisting = preExistingDepUsers.toMap()
                                 toast(
                                     "Installed ${x.name} and turned it on in ${state.value.profile(p).name}",
                                     "Undo",
@@ -1614,6 +1671,7 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                                             undoNewDeps,
                                             undoPrevDeps,
                                             undoAfterDeps,
+                                            undoPreExisting,
                                         )
                                     },
                                 )
@@ -2871,7 +2929,7 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                 val game = io.gameFolder.inspect(folder)
                 change { it.copy(game = game) }
                 if (game.loaderPresent && game.loaderVersion == "5.4.23.4" && game.loaderComplete)
-                    toast("Installed the mod loader BepInEx 5.4.23.4. Mods need it to run.")
+                    toast(loaderInstalledMessage(game))
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 io.logger.error("install loader", e)

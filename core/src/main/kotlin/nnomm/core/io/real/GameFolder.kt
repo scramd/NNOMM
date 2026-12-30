@@ -1899,20 +1899,6 @@ class RealGameFolder(
                         finishLoaderOwnership(game, requireAll = true)?.let { throw it }
                         if (platform == GamePlatform.LINUX_NATIVE)
                             ensureExecutable(safe(game, "run_bepinex.sh"))
-                        if (
-                            !repair &&
-                                System.getProperty("os.name").startsWith("Linux", true) &&
-                                replacements.isNotEmpty()
-                        ) {
-                            if (platform == GamePlatform.LINUX_NATIVE)
-                                notice(
-                                    "Mod loader installed. For mods on native Linux, set ./run_bepinex.sh %command% in this game's Steam launch options."
-                                )
-                            else
-                                notice(
-                                    "Mod loader installed. For mods under Proton, set WINEDLLOVERRIDES=\"winhttp.dll=n,b\" %command% in this game's Steam launch options."
-                                )
-                        }
                         if (replacedDoorstop)
                             notice(
                                 "Replaced the damaged mod loader settings with the shipped defaults. Your previous $configName was kept in recovery in the game folder (.nnomm/recovery)."
