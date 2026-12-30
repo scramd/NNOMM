@@ -864,12 +864,17 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
     /** Active atomic batches: targetKey -> download triples (id, profile, version). */
     private val batchItems = mutableMapOf<String, Set<Triple<String, String, String>>>()
 
+    /** Active atomic batches: targetKey -> (profileId, full dependency id closure). */
+    private val batchAllDeps = mutableMapOf<String, Pair<String, Set<String>>>()
+
     private fun isRowUsedByOtherBatch(
         triple: Triple<String, String, String>,
         exceptTargetKey: String,
     ): Boolean =
         synchronized(lock) {
-            batchItems.any { (k, items) -> k != exceptTargetKey && triple in items }
+            val rowKey = "${triple.first}/${triple.third}/${triple.second}"
+            batchItems.any { (k, items) -> k != exceptTargetKey && triple in items } ||
+                jobs.any { (k, job) -> k != exceptTargetKey && job.isActive && k == rowKey }
         }
 
     private fun isTransferUsedByOtherBatch(
@@ -1052,23 +1057,31 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
         profileId: String,
         newlyInstalledDeps: List<String>,
         previousDepStates: Map<String, ProfileMod>,
+        committedDepStates: Map<String, ProfileMod>,
     ) {
         val current = state.value
         val activeBatchDepIds =
-            synchronized(lock) { batchItems.values.flatten().map { it.first }.toSet() }
+            synchronized(lock) {
+                (batchItems.values.flatten().map { it.first } +
+                    batchAllDeps.values.flatMap { it.second })
+                    .toSet()
+            }
+        fun neededBySameProfile(st: AppState, depId: String): Boolean =
+            st.installed.keys.any { otherId ->
+                otherId != targetId &&
+                    otherId !in newlyInstalledDeps &&
+                    isOn(st, otherId, profileId) &&
+                    dependencyClosure(st, otherId, verOf(st, otherId, profileId)).any {
+                        it.id == depId
+                    }
+            }
         val toUninstall =
             buildList {
                 add(targetId)
                 for (depId in newlyInstalledDeps) {
                     val usedInOtherProfile =
                         current.profiles.any { it.id != profileId && isOn(current, depId, it.id) }
-                    val usedInSameProfile =
-                        current.installed.keys.any { otherId ->
-                            otherId != targetId &&
-                                otherId !in newlyInstalledDeps &&
-                                isOn(current, otherId, profileId) &&
-                                dependencyClosure(current, otherId).any { it.id == depId }
-                        }
+                    val usedInSameProfile = neededBySameProfile(current, depId)
                     val usedInActiveBatch = depId in activeBatchDepIds
                     if (!usedInOtherProfile && !usedInSameProfile && !usedInActiveBatch) add(depId)
                 }
@@ -1076,12 +1089,7 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
         val toTurnOffOnly =
             newlyInstalledDeps.filter { depId ->
                 depId !in toUninstall &&
-                    current.installed.keys.none { otherId ->
-                        otherId != targetId &&
-                            otherId !in newlyInstalledDeps &&
-                            isOn(current, otherId, profileId) &&
-                            dependencyClosure(current, otherId).any { it.id == depId }
-                    } &&
+                    !neededBySameProfile(current, depId) &&
                     depId !in activeBatchDepIds
             }
         if (toTurnOffOnly.isNotEmpty() || previousDepStates.isNotEmpty()) {
@@ -1091,17 +1099,19 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                     next = setProfileMod(next, depId, profileId, on = false)
                 }
                 for ((depId, prev) in previousDepStates) {
-                    if (depId in next.installed) {
-                        next =
-                            setProfileMod(
-                                next,
-                                depId,
-                                profileId,
-                                on = prev.on,
-                                version = prev.version,
-                                pinned = prev.pinned,
-                            )
-                    }
+                    if (depId !in next.installed) continue
+                    if (depId in activeBatchDepIds || neededBySameProfile(next, depId)) continue
+                    val nowState = next.installed[depId]?.profiles?.get(profileId)
+                    if (nowState != committedDepStates[depId]) continue
+                    next =
+                        setProfileMod(
+                            next,
+                            depId,
+                            profileId,
+                            on = prev.on,
+                            version = prev.version,
+                            pinned = prev.pinned,
+                        )
                 }
                 next
             }
@@ -1174,10 +1184,22 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                                 (kind == DownloadKind.UPDATE && id !in st.installed)
                         )
                             return@change st
+                        val plannedDepIds = depPlans.map { it.id }.toSet()
+                        for (depId in allDepIds) {
+                            if (depId !in plannedDepIds && depId !in st.installed) {
+                                conflictMessage =
+                                    "Could not finish ${st.mod(id).name}: required mod ${st.mod(depId).name} was removed."
+                                return@change st
+                            }
+                        }
                         for (dep in depPlans) {
                             val existingDep = st.installed[dep.id] ?: continue
                             val existingVer = verOf(st, dep.id, p).orEmpty()
-                            if (compareVersions(dep.version, existingVer) > 0) {
+                            val keepExistingVer =
+                                !existingDep.fileMissing &&
+                                    existingVer.isNotEmpty() &&
+                                    compareVersions(existingVer, dep.version) >= 0
+                            if (!keepExistingVer && existingVer != dep.version) {
                                 if (packManaged(st, dep.id, p)) {
                                     conflictMessage =
                                         "${st.mod(id).name} needs ${st.mod(dep.id).name} ${dep.version}, which is set by the modpack."
@@ -1393,6 +1415,7 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                         var commitConflict: String? = null
                         val committedNewDeps = mutableListOf<String>()
                         val committedPrevDeps = mutableMapOf<String, ProfileMod>()
+                        val committedAfterDeps = mutableMapOf<String, ProfileMod>()
                         change { st ->
                             if (
                                 st.profiles.none { it.id == p } ||
@@ -1410,38 +1433,43 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                                         }
                                 )
                             }
+                            fun abortWith(message: String): AppState {
+                                commitConflict = message
+                                return st.copy(
+                                    downloads =
+                                        st.downloads.filterNot { d ->
+                                            Triple(d.id, d.profile, d.version) in downloadTriples &&
+                                                !isRowUsedByOtherBatch(
+                                                    Triple(d.id, d.profile, d.version),
+                                                    targetKey,
+                                                )
+                                        }
+                                )
+                            }
+                            val plannedDepIds = depPlans.map { it.id }.toSet()
+                            for (depId in allDepIds) {
+                                if (depId !in plannedDepIds && depId !in st.installed) {
+                                    return@change abortWith(
+                                        "Could not finish ${st.mod(id).name}: required mod ${st.mod(depId).name} was removed."
+                                    )
+                                }
+                            }
                             for (dep in depPlans) {
                                 val existingDep = st.installed[dep.id] ?: continue
                                 val existingVer = verOf(st, dep.id, p).orEmpty()
-                                if (compareVersions(dep.version, existingVer) > 0) {
+                                val keepExistingVer =
+                                    !existingDep.fileMissing &&
+                                        existingVer.isNotEmpty() &&
+                                        compareVersions(existingVer, dep.version) >= 0
+                                if (!keepExistingVer && existingVer != dep.version) {
                                     if (packManaged(st, dep.id, p)) {
-                                        commitConflict =
+                                        return@change abortWith(
                                             "${st.mod(id).name} needs ${st.mod(dep.id).name} ${dep.version}, which is set by the modpack."
-                                        return@change st.copy(
-                                            downloads =
-                                                st.downloads.filterNot { d ->
-                                                    Triple(d.id, d.profile, d.version) in
-                                                        downloadTriples &&
-                                                        !isRowUsedByOtherBatch(
-                                                            Triple(d.id, d.profile, d.version),
-                                                            targetKey,
-                                                        )
-                                                }
                                         )
                                     }
                                     if (isPinned(st, dep.id, p)) {
-                                        commitConflict =
+                                        return@change abortWith(
                                             "${st.mod(id).name} needs ${st.mod(dep.id).name} ${dep.version}, but you keep $existingVer."
-                                        return@change st.copy(
-                                            downloads =
-                                                st.downloads.filterNot { d ->
-                                                    Triple(d.id, d.profile, d.version) in
-                                                        downloadTriples &&
-                                                        !isRowUsedByOtherBatch(
-                                                            Triple(d.id, d.profile, d.version),
-                                                            targetKey,
-                                                        )
-                                                }
                                         )
                                     }
                                 }
@@ -1449,6 +1477,7 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                             finished = true
                             committedNewDeps.clear()
                             committedPrevDeps.clear()
+                            committedAfterDeps.clear()
                             var next = st
                             for (dep in depPlans) {
                                 val existingDep = next.installed[dep.id]
@@ -1493,6 +1522,11 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                                         on = if (shouldEnable) true else null,
                                         version = chosenVersion,
                                     )
+                                if (!wasMissing) {
+                                    next.installed[dep.id]?.profiles?.get(p)?.let {
+                                        committedAfterDeps[dep.id] = it
+                                    }
+                                }
                             }
                             if (kind == DownloadKind.INSTALL) {
                                 for (depId in allDepIds) {
@@ -1503,6 +1537,9 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                                                 ?: ProfileMod(false, existing.defaultVersion)
                                         committedPrevDeps.putIfAbsent(depId, prev)
                                         next = setProfileMod(next, depId, p, on = true)
+                                        next.installed[depId]?.profiles?.get(p)?.let {
+                                            committedAfterDeps[depId] = it
+                                        }
                                     }
                                 }
                             }
@@ -1566,11 +1603,18 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                             else {
                                 val undoNewDeps = committedNewDeps.toList()
                                 val undoPrevDeps = committedPrevDeps.toMap()
+                                val undoAfterDeps = committedAfterDeps.toMap()
                                 toast(
                                     "Installed ${x.name} and turned it on in ${state.value.profile(p).name}",
                                     "Undo",
                                     undo = {
-                                        undoAtomicInstall(id, p, undoNewDeps, undoPrevDeps)
+                                        undoAtomicInstall(
+                                            id,
+                                            p,
+                                            undoNewDeps,
+                                            undoPrevDeps,
+                                            undoAfterDeps,
+                                        )
                                     },
                                 )
                             }
@@ -1585,11 +1629,13 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                 }
             jobs[targetKey] = job
             batchItems[targetKey] = downloadTriples
+            batchAllDeps[targetKey] = p to allDepIds.toSet()
             job.invokeOnCompletion { cause ->
                 synchronized(lock) {
                     if (jobs[targetKey] === job) {
                         jobs.remove(targetKey)
                         batchItems.remove(targetKey)
+                        batchAllDeps.remove(targetKey)
                         if (cause is CancellationException) {
                             val removedRows =
                                 downloadTriples
@@ -1688,6 +1734,7 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                     .map { it.key to it.value }
             for ((targetKey, items) in matchingBatches) {
                 batchItems.remove(targetKey)
+                batchAllDeps.remove(targetKey)
                 jobs.remove(targetKey)?.cancel()
                 for (item in items) {
                     if (!isRowUsedByOtherBatch(item, targetKey)) rowsToRemove += item

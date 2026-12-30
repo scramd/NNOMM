@@ -590,5 +590,85 @@ class VersionPinAndAtomicDependencyTest {
             assertNotNull(undoStore.state.value.installed["fresh-dep"])
             assertTrue(isOn(undoStore.state.value, "fresh-dep"))
             assertTrue(isOn(undoStore.state.value, "p2"))
+
+            // Undo of p1 when p1 turned on a pre-existing OFF dep and p2 now uses it keeps dep ON.
+            val existingDep = modWithVersions("ex-dep", "Existing Dep", ModVersion("1.0.0"))
+            val a1 =
+                modWithVersions(
+                    "a1",
+                    "A1",
+                    ModVersion("1.0.0", dependencies = listOf(PackageReference("ex-dep"))),
+                )
+            val a2 =
+                modWithVersions(
+                    "a2",
+                    "A2",
+                    ModVersion("1.0.0", dependencies = listOf(PackageReference("ex-dep"))),
+                )
+            val prevDepStore =
+                AppStore(
+                    AppState(
+                        catalog = listOf(existingDep, a1, a2),
+                        profiles = listOf(Profile("default", "Default")),
+                        profileId = "default",
+                        installed =
+                            mapOf(
+                                "ex-dep" to
+                                    InstalledMod(
+                                        "ex-dep",
+                                        versions = setOf("1.0.0"),
+                                        defaultVersion = "1.0.0",
+                                        profiles = mapOf("default" to ProfileMod(false, "1.0.0")),
+                                    )
+                            ),
+                        settings =
+                            SettingsValues(general = mapOf("autoDeps" to JsonPrimitive("true"))),
+                        connection = CatalogConnection(ConnectionKind.READY, 1L),
+                    ),
+                    fakeIo(),
+                    backgroundScope,
+                )
+            prevDepStore.install("a1")
+            advanceTimeBy(500)
+            runCurrent()
+            val a1Undo = prevDepStore.state.value.toasts.last { it.action == "Undo" }
+            prevDepStore.install("a2")
+            advanceTimeBy(500)
+            runCurrent()
+            prevDepStore.runToast(a1Undo.id)
+            advanceTimeBy(500)
+            runCurrent()
+            assertNull(prevDepStore.state.value.installed["a1"])
+            assertTrue(isOn(prevDepStore.state.value, "ex-dep"))
+            assertTrue(isOn(prevDepStore.state.value, "a2"))
+
+            // Undo of p1 while p2 is still downloading (already needing fresh-dep) keeps fresh-dep.
+            val inflightStore =
+                AppStore(
+                    AppState(
+                        catalog = listOf(freshDep, p1, p2),
+                        profiles = listOf(Profile("default", "Default")),
+                        profileId = "default",
+                        settings =
+                            SettingsValues(general = mapOf("autoDeps" to JsonPrimitive("true"))),
+                        connection = CatalogConnection(ConnectionKind.READY, 1L),
+                    ),
+                    fakeIo(delayMs = 200),
+                    backgroundScope,
+                )
+            inflightStore.install("p1")
+            advanceTimeBy(1000)
+            runCurrent()
+            val inflightUndo = inflightStore.state.value.toasts.last { it.action == "Undo" }
+            inflightStore.install("p2")
+            runCurrent()
+            // Undo p1 while p2 is actively downloading.
+            inflightStore.runToast(inflightUndo.id)
+            advanceTimeBy(1000)
+            runCurrent()
+            assertNull(inflightStore.state.value.installed["p1"])
+            assertNotNull(inflightStore.state.value.installed["fresh-dep"])
+            assertTrue(isOn(inflightStore.state.value, "fresh-dep"))
+            assertTrue(isOn(inflightStore.state.value, "p2"))
         }
 }
