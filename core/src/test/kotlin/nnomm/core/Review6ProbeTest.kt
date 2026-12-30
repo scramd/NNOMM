@@ -5,6 +5,7 @@ import kotlin.io.path.*
 import kotlin.test.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import nnomm.core.demo.Demo
 import nnomm.core.io.*
 import nnomm.core.io.real.*
@@ -12,7 +13,10 @@ import nnomm.core.model.*
 import nnomm.core.settings.defaultSettings
 import nnomm.core.store.AppStore
 
-/** Offline regressions ported from the final core review probes. */
+/**
+ * Offline regressions ported from the final core review probes. The two "CostWithLargeStore" tests
+ * have time budgets and run only in the performanceTests task.
+ */
 class Review6ProbeTest {
     private val base = Files.createTempDirectory("review6-")
     private val roots = mutableListOf<Path>()
@@ -193,7 +197,80 @@ class Review6ProbeTest {
         )
     }
 
-    // P3: two stored versions with identical bytes; record lost; Take over; then apply.
+    /** The deterministic part of [switchCostWithLargeStore]. */
+    @Test
+    fun switchingModsDoesNotHashClearCandidates() = runBlocking {
+        val home = temp()
+        val g = game()
+        val store = RealModStore(home)
+        for (id in listOf("a", "b")) payload(store, id, "1", mapOf("$id.dll" to id))
+        val f = RealGameFolder(home, store, noNet, running = { false })
+        f.apply(plan(g, mapOf("a" to "1", "b" to "1")))
+        assertTrue(g.resolve("BepInEx/plugins/a").exists())
+        val estimates = java.util.concurrent.atomic.AtomicInteger()
+        val counted =
+            object : ModStore by store {
+                override suspend fun unusedBytes(state: AppState): Long {
+                    estimates.incrementAndGet()
+                    return store.unusedBytes(state)
+                }
+            }
+        val a =
+            AppStore(
+                state(g, listOf("a", "b")),
+                Demo.io()
+                    .copy(
+                        modStore = counted,
+                        gameFolder = f,
+                        launcher = launcher(),
+                        persistence = null,
+                    ),
+            )
+        try {
+            a.setOn(listOf("a"), false)
+            a.awaitDiskIdle()
+            // The usage refresh after the switch is complete when it publishes the sizes.
+            withTimeout(10_000) { a.state.first { it.installedBytesByMod != null } }
+            assertFalse(g.resolve("BepInEx/plugins/a").exists())
+            assertEquals("b", g.resolve("BepInEx/plugins/b/b.dll").readText())
+            assertEquals(0, estimates.get(), "Routine disk actions must not hash Clear candidates")
+            assertNull(a.state.value.storeUnusedMb)
+            a.refreshStoreUsage()
+            a.awaitDiskIdle()
+            assertTrue(estimates.get() > 0, "An explicit refresh makes the estimate")
+            assertEquals(0L, a.state.value.storeUnusedMb)
+        } finally {
+            a.shutdown()
+        }
+    }
+
+    /** The functional part of [explicitTakeoverCostWithLargeStore]. */
+    @Test
+    fun takeoverAdoptsUnknownEntriesBesideUnrelatedStoredMods() = runBlocking {
+        val home = temp()
+        val g = game()
+        val store = RealModStore(home)
+        payload(store, "stored", "1", mapOf("stored.dll" to "stored"))
+        val names = listOf("Hand1", "Hand2")
+        for (name in names) g.resolve("BepInEx/plugins/$name")
+            .createDirectories()
+            .resolve("mod.dll")
+            .writeText("by hand: $name")
+        val f = RealGameFolder(home, store, noNet, running = { false })
+        val found = f.takeOver(g.toString())
+        assertEquals(names, found.map { it.first.name })
+        for ((mod, installed) in found) {
+            assertEquals(ModSource.LOCAL, installed.source)
+            val copy = store.version(mod.id, installed.defaultVersion).resolve("mod.dll")
+            assertEquals("by hand: ${mod.name}", copy.readText())
+            assertEquals(
+                "by hand: ${mod.name}",
+                g.resolve("BepInEx/plugins/${mod.name}/mod.dll").readText(),
+            )
+        }
+    }
+
+    // Two stored versions with identical bytes; record lost; Take over; then apply.
     @Test
     fun identicalStoredVersionsAfterRecordLoss() = runBlocking {
         val home = temp()
@@ -201,31 +278,19 @@ class Review6ProbeTest {
         val store = RealModStore(home)
         payload(store, "moda", "1.0.0", mapOf("a.dll" to "same"))
         payload(store, "moda", "1.0.1", mapOf("a.dll" to "same"))
-        val notes = mutableListOf<String>()
-        val f = RealGameFolder(home, store, noNet, running = { false }, notice = { notes += it })
+        val f = RealGameFolder(home, store, noNet, running = { false })
         f.apply(plan(g, mapOf("moda" to "1.0.1")))
-        println("PROBE P3 first apply ok=${f.applySucceeded}")
-        g.resolve("BepInEx/plugins/.nnomm-state.json").deleteIfExists()
+        assertTrue(f.applySucceeded, f.applyProblems.value.toString())
+        g.resolve("BepInEx/plugins/.nnomm-state.json").deleteExisting()
         g.resolve("BepInEx/plugins/.nnomm-state.json.bak").deleteIfExists()
-        Files.list(g.resolve("BepInEx/plugins")).use {
-            println("PROBE P3 plugins ${it.toList().map { p -> p.name }}")
-        }
         val found = f.takeOver(g.toString())
-        println(
-            "PROBE P3 found ${found.map { it.first.id + "@" + it.second.defaultVersion }} notes $notes"
-        )
         assertEquals("1.0.1", found.single().second.defaultVersion)
-        notes.clear()
         f.apply(plan(g, mapOf("moda" to "1.0.1")))
-        println(
-            "PROBE P3 apply after takeover ok=${f.applySucceeded} problems=${f.applyProblems.value} notes=$notes"
-        )
+        assertTrue(f.applySucceeded, f.applyProblems.value.toString())
+        assertEquals("same", g.resolve("BepInEx/plugins/moda/a.dll").readText())
         f.apply(plan(g, emptyMap()))
         assertTrue(f.applySucceeded, f.applyProblems.value.toString())
         assertFalse(g.resolve("BepInEx/plugins/moda").exists())
-        println(
-            "PROBE P3 turn off ok=${f.applySucceeded} moda still in game=${g.resolve("BepInEx/plugins/moda").exists()} problems=${f.applyProblems.value} notes=$notes"
-        )
     }
 
     // P4: Play fails in the launcher (not in apply): what does the player read?
@@ -253,12 +318,12 @@ class Review6ProbeTest {
                     ),
             )
         a.play(withoutMods = true)
-        delay(1500)
-        a.awaitDiskIdle()
-        assertTrue(a.state.value.toasts.any { it.text.contains("Close programs") })
+        withTimeout(10_000) {
+            a.state.first { s -> s.toasts.any { it.text.contains("Close programs") } }
+        }
+        assertFalse(a.state.value.gameStarting)
         assertFalse(a.state.value.toasts.any { it.text.contains("Use Repair") })
         assertFalse(a.state.value.toasts.any { it.text.contains("Some changes are pending") })
-        println("PROBE P4 toasts ${a.state.value.toasts.map { it.text + " [" + it.action + "]" }}")
         a.shutdown()
     }
 
@@ -273,8 +338,7 @@ class Review6ProbeTest {
         RealGameFolder(other, so, noNet, running = { false }).apply(plan(g, mapOf("moda" to "1")))
         val store = RealModStore(home)
         payload(store, "moda", "1", mapOf("a.dll" to "a"), PayloadOrigin.REGISTRY_DOWNLOAD)
-        val notes = mutableListOf<String>()
-        val f = RealGameFolder(home, store, noNet, running = { false }, notice = { notes += it })
+        val f = RealGameFolder(home, store, noNet, running = { false })
         val a =
             AppStore(
                 state(g, listOf("moda")),
@@ -287,12 +351,13 @@ class Review6ProbeTest {
                     ),
             )
         a.removeEverything()
-        delay(500)
         a.awaitDiskIdle()
         assertTrue("moda" in a.state.value.installed)
-        assertTrue(g.resolve("BepInEx/plugins/moda").exists())
-        println(
-            "PROBE P5 installed=${a.state.value.installed.keys} game has moda=${g.resolve("BepInEx/plugins/moda").exists()} deferred=${a.state.value.deferredModChange} toasts=${a.state.value.toasts.map { it.text }} notes=$notes"
+        assertEquals("a", g.resolve("BepInEx/plugins/moda/a.dll").readText())
+        assertTrue(
+            a.state.value.toasts.any {
+                it.text.startsWith("Could not remove all mods.") && it.action == "Retry"
+            }
         )
         a.shutdown()
     }
@@ -334,17 +399,21 @@ class Review6ProbeTest {
             )
         a.retryApply()
         a.awaitDiskIdle()
-        Files.list(g.resolve("BepInEx/plugins")).use {
-            println("PROBE P6 before ${it.toList().map { p -> p.name }}")
-        }
+        val placed = listOf("reg", "local-x", "Hand").map { g.resolve("BepInEx/plugins/$it") }
+        assertTrue(placed.all { it.exists() })
         a.removeEverything()
-        delay(500)
         a.awaitDiskIdle()
-        Files.list(g.resolve("BepInEx/plugins")).use {
-            println("PROBE P6 after ${it.toList().map { p -> p.name }}")
-        }
-        println(
-            "PROBE P6 installed=${a.state.value.installed.mapValues { it.value.profiles.mapValues { p -> p.value.on } }} toasts=${a.state.value.toasts.map { it.text }}"
+        assertTrue(placed.none { it.exists() })
+        val (hand, taken) = found.single()
+        assertEquals(
+            "hand",
+            store.version(hand.id, taken.defaultVersion).resolve("hand.dll").readText(),
+            "The stored copy of a personal mod stays on disk",
+        )
+        assertEquals(
+            "core",
+            g.resolve("BepInEx/core/BepInEx.dll").readText(),
+            "NNOMM did not install this mod loader",
         )
         assertTrue(a.state.value.installed.isEmpty())
         assertTrue(f.applySucceeded, f.applyProblems.value.toString())
@@ -353,7 +422,7 @@ class Review6ProbeTest {
 
     // P7: a taken-over NOMM mod (meta.json) is updated; the new version no longer ships Legacy.dll.
     @Test
-    fun takenOverModUpdateCarriesOldShippedFiles() = runBlocking {
+    fun takenOverModUpdateRemovesOldShippedFiles() = runBlocking {
         val home = temp()
         val g = game()
         val foo = g.resolve("BepInEx/plugins/Foo").createDirectories()
@@ -380,22 +449,20 @@ class Review6ProbeTest {
                 },
             )
         val found = f.takeOver(g.toString())
-        println("PROBE P7 found ${found.map { it.first.id + "@" + it.second.defaultVersion }}")
+        assertEquals(listOf("foo" to "1"), found.map { it.first.id to it.second.defaultVersion })
         f.apply(plan(g, mapOf("foo" to "1")))
         payload(store, "foo", "2", mapOf("Foo.dll" to "foo two"), PayloadOrigin.REGISTRY_DOWNLOAD)
         f.apply(plan(g, mapOf("foo" to "2")))
         val files =
             Files.walk(g.resolve("BepInEx/plugins")).use {
                 it.filter { p -> p.isRegularFile() && !p.name.startsWith(".") }
-                    .map { p ->
-                        g.resolve("BepInEx/plugins").relativize(p).toString() + "=" + p.readText()
-                    }
                     .toList()
+                    .associate { p -> foo.relativize(p).toString() to p.readText() }
             }
         assertTrue(f.applySucceeded, f.applyProblems.value.toString())
-        assertFalse(files.any { it.contains("Legacy.dll") || it.contains("meta.json") })
+        assertEquals(mapOf("Foo.dll" to "foo two"), files)
+        assertEquals("legacy one", store.version("foo", "1").resolve("Legacy.dll").readText())
         assertTrue(notes.none { it.contains(home.toString()) || it.contains("local-") })
-        println("PROBE P7 after update ok=${f.applySucceeded} files=$files notes=$notes")
     }
 
     // P8: GitHub release notes: is the Full Changelog line dropped?
@@ -424,30 +491,33 @@ class Review6ProbeTest {
                     it.contains("Full Changelog", true) || it.contains("first contribution", true)
                 }
         )
-        println("PROBE P8 ${notes.map { it.version + " " + it.date + " " + it.lines }}")
     }
 
-    // P9: a malformed home journal: what does the player read, and how often?
+    // A malformed home journal is set aside once. It must not refuse every later apply.
     @Test
-    fun brokenJournalNoticeRepeats() = runBlocking {
+    fun brokenHomeJournalIsReportedOnceAndDoesNotBlockApplies() = runBlocking {
         val home = temp()
         val g = game()
         val store = RealModStore(home)
         payload(store, "moda", "1", mapOf("a.dll" to "a"))
-        home
-            .resolve("transactions")
-            .createDirectories()
-            .resolve("broken.txn")
-            .writeText("{not json")
+        val journals = home.resolve("transactions").createDirectories()
+        journals.resolve("broken.txn").writeText("{not json")
         val notes = mutableListOf<String>()
         val f = RealGameFolder(home, store, noNet, running = { false }, notice = { notes += it })
+        val placed = g.resolve("BepInEx/plugins/moda")
         f.apply(plan(g, mapOf("moda" to "1")))
+        assertEquals("a", placed.resolve("a.dll").readText())
+        f.recoverPending()
         f.apply(plan(g, emptyMap()))
+        assertFalse(placed.exists())
         f.apply(plan(g, mapOf("moda" to "1")))
-        assertEquals(1, notes.size)
+        assertTrue(f.applySucceeded, f.applyProblems.value.toString())
+        assertEquals("a", placed.resolve("a.dll").readText())
+        assertEquals(1, notes.size, notes.toString())
         assertTrue(notes.none { it.contains(home.toString()) || it.contains("json", true) })
-        assertFalse(home.resolve("transactions/broken.txn").exists())
-        println("PROBE P9 ${notes.size} notices: ${notes.distinct()}")
+        assertFalse(journals.resolve("broken.txn").exists())
+        val aside = journals.resolve("damaged-records").listDirectoryEntries().single()
+        assertEquals("{not json", aside.readText(), "The damaged record is kept unchanged")
     }
 
     @Test
@@ -467,7 +537,13 @@ class Review6ProbeTest {
             if (!infer) home.resolve("player-files/default/m.generation").deleteExisting()
             f.apply(plan(g, mapOf("m" to "2")))
             assertTrue(f.applySucceeded, f.applyProblems.value.toString())
-            assertTrue(g.resolve("BepInEx/plugins/m/m.dll").exists())
+            assertEquals("two", g.resolve("BepInEx/plugins/m/m.dll").readText())
+            assertEquals("DEFAULT", g.resolve("BepInEx/plugins/m/config.json").readText())
+            val saved =
+                Files.walk(home.resolve("player-edits")).use { files ->
+                    files.filter { it.isRegularFile() }.map { it.readText() }.toList()
+                }
+            assertTrue("PLAYER CONFIG" in saved, "The player's file must stay in storage")
         }
     }
 
@@ -511,28 +587,47 @@ class Review6ProbeTest {
     }
 
     @Test
-    fun collisionDoesNotBlockOtherMods() = runBlocking {
-        val home = temp()
-        val g = game()
-        val store = RealModStore(home)
-        for (id in listOf("a", "b", "c")) payload(store, id, "1", mapOf("$id.dll" to id))
-        val adoption =
-            Placement(
-                entries = mapOf("Same" to ManagedMod("a", "1")),
-                unplaced = mapOf("Same" to ManagedMod("b", "1")),
-                gameRoot = g.toRealPath().toString(),
+    fun placementCollisionOverwritesNothingAndDoesNotBlockOtherMods() = runBlocking {
+        for (alreadyInGame in listOf(false, true)) {
+            val home = temp()
+            val g = game()
+            val store = RealModStore(home)
+            for (id in listOf("a", "b", "c")) payload(store, id, "1", mapOf("$id.dll" to id))
+            val same = g.resolve("BepInEx/plugins/Same")
+            if (alreadyInGame) same.createDirectories().resolve("a.dll").writeText("in the game")
+            val adoption =
+                Placement(
+                    entries = mapOf("Same" to ManagedMod("a", "1")),
+                    unplaced = mapOf("Same" to ManagedMod("b", "1")),
+                    gameRoot = g.toRealPath().toString(),
+                )
+            atomic(
+                home.resolve(
+                    "adoption-${Integer.toHexString(g.toRealPath().toString().hashCode())}.json"
+                ),
+                json.encodeToString(Placement.serializer(), adoption),
             )
-        atomic(
-            home.resolve(
-                "adoption-${Integer.toHexString(g.toRealPath().toString().hashCode())}.json"
-            ),
-            json.encodeToString(Placement.serializer(), adoption),
-        )
-        val f = RealGameFolder(home, store, noNet, running = { false })
-        f.apply(plan(g, mapOf("a" to "1", "b" to "1", "c" to "1")))
-        assertFalse(f.applySucceeded)
-        assertEquals(setOf("a", "b"), f.applyProblems.value.keys)
-        assertEquals("c", g.resolve("BepInEx/plugins/c/c.dll").readText())
+            val f = RealGameFolder(home, store, noNet, running = { false })
+            f.apply(plan(g, mapOf("a" to "1", "b" to "1", "c" to "1")))
+            assertFalse(f.applySucceeded)
+            assertEquals(setOf("a", "b"), f.applyProblems.value.keys)
+            assertEquals(mapOf("a" to setOf("b"), "b" to setOf("a")), f.placementConflicts.value)
+            if (alreadyInGame) {
+                assertEquals("in the game", same.resolve("a.dll").readText())
+                assertFalse(same.resolve("b.dll").exists())
+            } else assertFalse(same.exists())
+            assertEquals("c", g.resolve("BepInEx/plugins/c/c.dll").readText())
+            val record =
+                json.decodeFromString(
+                    Placement.serializer(),
+                    g.resolve("BepInEx/plugins/.nnomm-state.json").readText(),
+                )
+            assertEquals(
+                mapOf("Same" to ManagedMod("a", "1"), "c" to ManagedMod("c", "1")),
+                record.entries,
+                "The record keeps the old owner and adds only the independent mod",
+            )
+        }
     }
 
     @Test
@@ -604,22 +699,25 @@ class Review6ProbeTest {
             assertFalse(foo.resolve("meta.json").exists())
             assertEquals("new", foo.resolve("Foo.dll").readText())
         } finally {
-            scope.cancel()
+            scope.coroutineContext.job.cancelAndJoin()
         }
     }
 
     @Test
-    fun takeoverHashesEachCandidateAtMostOnce() = runBlocking {
+    fun takeoverHashesOnlyCandidatesOfEqualSizeAndEachOnce() = runBlocking {
         val home = temp()
         val store = RealModStore(home)
         payload(store, "m", "1", mapOf("m.dll" to "same"))
         payload(store, "m", "2", mapOf("m.dll" to "same"))
+        payload(store, "large", "1", mapOf("m.dll" to "another size"))
         val input = temp().also { it.resolve("m.dll").writeText("same") }
         val calls = mutableMapOf<Path, Int>()
         val matcher = store.versionMatcher { calls[it] = (calls[it] ?: 0) + 1 }
         repeat(6) { assertEquals("m" to "2", matcher(input, false, null)) }
-        assertEquals(2, calls.size)
-        assertTrue(calls.values.all { it == 1 })
+        assertEquals(
+            mapOf(store.version("m", "1") to 1, store.version("m", "2") to 1),
+            calls.toMap(),
+        )
         assertEquals("m" to "1", matcher(input, false, "m" to "1"))
         assertEquals("m" to "1", store.versionMatcher(mapOf("m" to "1"))(input, false, null))
     }
@@ -650,16 +748,18 @@ class Review6ProbeTest {
     }
 
     @Test
-    fun closingRemovalWhenLoaderRemovalFails() = runBlocking {
+    fun loaderRemovalFailureKeepsCompletedModRemovalAndCanRetry() = runBlocking {
         val home = temp()
         val g = game()
         val store = RealModStore(home)
         payload(store, "reg", "1", mapOf("r.dll" to "r"), PayloadOrigin.REGISTRY_DOWNLOAD)
         val f = RealGameFolder(home, store, noNet, running = { false })
         f.apply(plan(g, mapOf("reg" to "1")))
+        val attempts = java.util.concurrent.atomic.AtomicInteger()
         val failLoader =
             object : GameFolder by f {
                 override suspend fun removeLoader(folder: String): nnomm.core.io.LoaderRemoval {
+                    attempts.incrementAndGet()
                     error("Loader file is locked")
                 }
             }
@@ -686,16 +786,7 @@ class Review6ProbeTest {
         try {
             a.removeEverything()
             a.awaitDiskIdle()
-            println(
-                "CLOSING loader failure: installed=" +
-                    a.state.value.installed +
-                    " gameEntry=" +
-                    g.resolve("BepInEx/plugins/reg").exists() +
-                    " deferred=" +
-                    a.state.value.deferredModChange +
-                    " toasts=" +
-                    a.state.value.toasts.map { it.text }
-            )
+            assertEquals(1, attempts.get())
             assertFalse(g.resolve("BepInEx/plugins/reg").exists())
             assertTrue(a.state.value.installed.isEmpty())
             assertTrue(
@@ -708,6 +799,7 @@ class Review6ProbeTest {
             val retry = a.state.value.toasts.last { it.action == "Retry" }
             a.runToast(retry.id)
             a.awaitDiskIdle()
+            assertEquals(2, attempts.get(), "Retry must repeat only the loader removal")
             assertTrue(a.state.value.installed.isEmpty())
         } finally {
             a.shutdown()
@@ -715,7 +807,7 @@ class Review6ProbeTest {
     }
 
     @Test
-    fun closingUnchangedTakeoverDoesNotParkStoreBytes() = runBlocking {
+    fun unchangedTakeoverIsNotSavedAsPlayerEdits() = runBlocking {
         val home = temp()
         val g = game()
         val foo = g.resolve("BepInEx/plugins/Foo").createDirectories()
@@ -749,7 +841,7 @@ class Review6ProbeTest {
     }
 
     @Test
-    fun closingVisibleMetadataBypassesBackgroundQueue() = runBlocking {
+    fun visibleMetadataBypassesBackgroundQueue() = runBlocking {
         val started = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
         val visible = CompletableDeferred<Unit>()
@@ -791,7 +883,7 @@ class Review6ProbeTest {
     }
 
     @Test
-    fun closingShippedLearningIsSerialAndPreparationIsCleaned() = runBlocking {
+    fun shippedLearningIsSerialAndPreparationIsCleaned() = runBlocking {
         val home = temp()
         home
             .resolve("staging/learn-shipped-abandoned")
@@ -838,6 +930,8 @@ class Review6ProbeTest {
             }
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val ready = java.util.concurrent.atomic.AtomicBoolean(false)
+        val polledAgain = CompletableDeferred<Unit>()
+        val checks = java.util.concurrent.atomic.AtomicInteger()
         val folder =
             RealGameFolder(
                 home,
@@ -846,22 +940,25 @@ class Review6ProbeTest {
                 catalog = { mods },
                 running = { false },
                 backgroundScope = scope,
-                backgroundReady = { ready.get() },
+                backgroundReady = {
+                    if (checks.incrementAndGet() == 2) polledAgain.complete(Unit)
+                    ready.get()
+                },
             )
         try {
             folder.takeOver(g.toString())
-            delay(300)
-            assertEquals(0, count.get())
+            withTimeout(5000) { polledAgain.await() }
+            assertEquals(0, max.get(), "No download may start before the app is ready")
             ready.set(true)
             withTimeout(5000) { while (done.get() < 3) delay(10) }
             assertEquals(1, max.get())
         } finally {
-            scope.cancel()
+            scope.coroutineContext.job.cancelAndJoin()
         }
     }
 
     @Test
-    fun closingPlayWithoutFolderAndLoaderFailureArePlain() = runBlocking {
+    fun playWithoutFolderAndLoaderFailureHavePlainMessages() = runBlocking {
         val app =
             AppStore(AppState(settings = defaultSettings()), Demo.io().copy(persistence = null))
         try {
@@ -911,7 +1008,7 @@ class Review6ProbeTest {
     }
 
     @Test
-    fun closingRemovalWithoutFolderIgnoresStaleApplyFlag() = runBlocking {
+    fun removalWithoutFolderIgnoresStaleApplyFlag() = runBlocking {
         val g = game()
         val refused =
             object : GameFolder by Demo.io().gameFolder {
@@ -950,7 +1047,7 @@ class Review6ProbeTest {
     }
 
     @Test
-    fun closingStorageFailureKeepsEstimateAndCanRetry() = runBlocking {
+    fun storageScanFailureKeepsEstimateAndCanRetry() = runBlocking {
         var fail = true
         val store =
             object : ModStore by Demo.io().modStore {
@@ -980,7 +1077,7 @@ class Review6ProbeTest {
     }
 
     @Test
-    fun closingRemovalReportsGameStartingDuringApply() = runBlocking {
+    fun removalReportsGameStartingDuringApply() = runBlocking {
         val g = game()
         val launch =
             object : GameLauncher {
@@ -1016,7 +1113,7 @@ class Review6ProbeTest {
     }
 
     @Test
-    fun closingSearchUsesSharedRemovalNameAndComputedStorage() {
+    fun searchUsesSharedRemovalNameAndComputedStorage() {
         val state = AppState(settings = defaultSettings(), storeUsedBytes = 53 * 1024)
         assertTrue(
             nnomm.core.rules.palItems(state, "Remove all mods").any {

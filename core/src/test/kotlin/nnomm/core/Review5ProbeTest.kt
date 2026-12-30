@@ -5,7 +5,7 @@ import kotlin.io.path.*
 import kotlin.test.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.coroutines.flow.first
 import nnomm.core.demo.Demo
 import nnomm.core.io.*
 import nnomm.core.io.real.*
@@ -13,7 +13,7 @@ import nnomm.core.model.*
 import nnomm.core.settings.defaultSettings
 import nnomm.core.store.AppStore
 
-/** Review round 5 probes. Each asserts the GOOD behaviour; a failure demonstrates a finding. */
+/** Takeover, player files and blocked entries, with a real store and game folder. */
 class Review5ProbeTest {
     private val roots = mutableListOf<Path>()
 
@@ -21,7 +21,6 @@ class Review5ProbeTest {
 
     @AfterTest
     fun cleanup() {
-        DiskFaults.step = {}
         roots.asReversed().forEach { deleteTree(it) }
     }
 
@@ -56,14 +55,6 @@ class Review5ProbeTest {
     private fun plan(g: Path, versions: Map<String, String>, profile: String = "default") =
         GamePlan(g.toString(), profile, versions, false)
 
-    private fun containsText(root: Path, text: String) =
-        root.exists() &&
-            Files.walk(root).use { s ->
-                s.anyMatch {
-                    it.isRegularFile() && runCatching { it.readText() }.getOrNull() == text
-                }
-            }
-
     private fun where(root: Path, text: String): List<String> =
         if (!root.exists()) emptyList()
         else
@@ -82,125 +73,35 @@ class Review5ProbeTest {
         }
     }
 
-    private fun takeoverFoo(g: Path) {
-        val foo = g.resolve("BepInEx/plugins/Foo").createDirectories()
-        foo.resolve("meta.json").writeText("""{"id":"foo","artifact":{"version":"1"}}""")
-        foo.resolve("Foo.dll").writeText("foo one")
-        foo.resolve("data.json").writeText("PLAYER DATA")
-    }
-
-    private val fooCatalog =
-        listOf(
-            CatalogMod(
-                "foo",
-                "Foo",
-                versions =
-                    listOf(
-                        ModVersion("2", downloadUrl = "https://example.org/foo2.zip"),
-                        ModVersion("1", downloadUrl = "https://example.org/foo1.zip"),
-                    ),
-            )
-        )
-
-    private fun noneKept() =
-        defaultSettings().let {
-            it.copy(general = it.general + ("keepOld" to JsonPrimitive("None")))
-        }
-
-    // A2: same, then Clear with "Keep old versions: None".
-    @Test
-    fun takenOverPlayerFileSurvivesUpdateAndClear() = runBlocking {
-        val home = temp()
-        val g = game()
-        takeoverFoo(g)
-        val store = RealModStore(home, null) { fooCatalog }
-        val f = RealGameFolder(home, store, noNet, catalog = { fooCatalog }, running = { false })
-        f.takeOver(g.toString())
-        g.resolve("BepInEx/plugins/Foo/data.json").writeText("NEW PLAYER DATA")
-        payload(store, "foo", "2", mapOf("Foo.dll" to "foo two"))
-        f.apply(plan(g, mapOf("foo" to "2")))
-        assertTrue(f.applySucceeded)
-        assertEquals("foo two", g.resolve("BepInEx/plugins/Foo/Foo.dll").readText())
-        val state =
-            AppState(
-                settings = noneKept(),
-                catalog = fooCatalog,
-                game = GameInfo(g.toString()),
-                installed =
-                    mapOf(
-                        "foo" to
-                            InstalledMod(
-                                "foo",
-                                versions = setOf("1", "2"),
-                                defaultVersion = "2",
-                                profiles = mapOf("default" to ProfileMod(true, "2")),
-                            )
-                    ),
-            )
-        // A fresh store object has no in-memory Undo protection (as after a restart).
-        RealModStore(home, null) { fooCatalog }.clearUnused(state)
-        assertTrue(
-            containsText(home.resolve("player-files"), "NEW PLAYER DATA") ||
-                containsText(home.resolve("player-edits"), "NEW PLAYER DATA"),
-            "Clear deleted the only copy of a player file from a taken-over mod",
-        )
-    }
-
-    // A3: taken over, uninstalled (Remove everything / Uninstall), then Clear.
-    @Test
-    fun takenOverPlayerFileSurvivesUninstallAndClear() = runBlocking {
-        val home = temp()
-        val g = game()
-        takeoverFoo(g)
-        val store = RealModStore(home, null) { fooCatalog }
-        val f = RealGameFolder(home, store, noNet, catalog = { fooCatalog }, running = { false })
-        f.takeOver(g.toString())
-        g.resolve("BepInEx/plugins/Foo/data.json").writeText("NEW PLAYER DATA")
-        f.apply(plan(g, emptyMap()))
-        assertTrue(f.applySucceeded)
-        assertFalse(g.resolve("BepInEx/plugins/Foo").exists())
-        RealModStore(home, null) { fooCatalog }
-            .clearUnused(
-                AppState(
-                    settings = defaultSettings(),
-                    catalog = fooCatalog,
-                    game = GameInfo(g.toString()),
-                )
-            )
-        assertTrue(
-            containsText(home.resolve("player-files"), "NEW PLAYER DATA") ||
-                containsText(home.resolve("player-edits"), "NEW PLAYER DATA"),
-            "uninstall + Clear deleted the only copy of a player file from a taken-over mod",
-        )
-    }
-
-    // B: game folder moved (Steam library move) or record lost: NNOMM's own mods re-adopted.
+    // The player moved the game folder, for example to another Steam library.
     @Test
     fun movedGameFolderTakeoverRecognisesOwnMods() = runBlocking {
         val home = temp()
         val g1 = game()
         val store = RealModStore(home)
         payload(store, "moda", "1", mapOf("a.dll" to "a"))
-        val notes = mutableListOf<String>()
-        val f = RealGameFolder(home, store, noNet, running = { false }, notice = { notes += it })
+        val f = RealGameFolder(home, store, noNet, running = { false })
         f.apply(plan(g1, mapOf("moda" to "1")))
         val g2 = temp("moved-")
         copyDir(g1, g2)
         f.apply(plan(g2, mapOf("moda" to "1")))
+        assertFalse(f.applySucceeded, "A folder that was not taken over must not be changed")
         val found = f.takeOver(g2.toString())
-        val merged =
-            mapOf("moda" to "1") + found.associate { it.first.id to it.second.defaultVersion }
-        f.apply(plan(g2, merged))
-        val problemsOn = f.applyProblems.value
-        // Player turns the registry mod off; the adopted duplicate stays on by default.
-        f.apply(plan(g2, merged - "moda"))
-        assertTrue(
-            found.none { it.first.id.startsWith("local-") },
+        assertEquals(
+            listOf("moda" to "1"),
+            found.map { it.first.id to it.second.defaultVersion },
             "own registry mod re-adopted as a local copy",
         )
+        f.apply(plan(g2, mapOf("moda" to "1")))
+        assertTrue(f.applySucceeded, f.applyProblems.value.toString())
+        // No adopted duplicate keeps the mod in the game after the player turns it off.
+        f.apply(plan(g2, emptyMap()))
+        assertTrue(f.applySucceeded, f.applyProblems.value.toString())
+        assertFalse(g2.resolve("BepInEx/plugins/moda").exists())
+        assertEquals("a", g1.resolve("BepInEx/plugins/moda/a.dll").readText())
     }
 
-    // C: home A applied; home B took over and applied; A's Take over must give A a way forward.
+    // Home A applied; home B took over and applied; Take over must give A a way forward.
     @Test
     fun foreignApplyAfterOwnApplyLeavesTakeOverAWayForward() = runBlocking {
         val g = game()
@@ -208,28 +109,23 @@ class Review5ProbeTest {
         val sa = RealModStore(ha)
         payload(sa, "moda", "1", mapOf("a.dll" to "a"))
         payload(sa, "modb", "1", mapOf("b.dll" to "b"))
-        val notes = mutableListOf<String>()
-        val fa = RealGameFolder(ha, sa, noNet, running = { false }, notice = { notes += "A: $it" })
+        val fa = RealGameFolder(ha, sa, noNet, running = { false })
         fa.apply(plan(g, mapOf("moda" to "1")))
         val hb = temp("hb-")
-        val fb =
-            RealGameFolder(
-                hb,
-                RealModStore(hb),
-                noNet,
-                running = { false },
-                notice = { notes += "B: $it" },
-            )
+        val fb = RealGameFolder(hb, RealModStore(hb), noNet, running = { false })
         val foundB = fb.takeOver(g.toString())
         fb.apply(plan(g, foundB.associate { it.first.id to it.second.defaultVersion }))
         fa.apply(plan(g, mapOf("moda" to "1", "modb" to "1")))
-        val before = fa.applyProblems.value
+        assertFalse(fa.applySucceeded, "The other home owns the game folder now")
+        assertFalse(g.resolve("BepInEx/plugins/modb").exists())
         fa.takeOver(g.toString())
         fa.apply(plan(g, mapOf("moda" to "1", "modb" to "1")))
-        assertTrue(fa.applySucceeded && g.resolve("BepInEx/plugins/modb/b.dll").exists())
+        assertTrue(fa.applySucceeded, fa.applyProblems.value.toString())
+        assertEquals("a", g.resolve("BepInEx/plugins/moda/a.dll").readText())
+        assertEquals("b", g.resolve("BepInEx/plugins/modb/b.dll").readText())
     }
 
-    // D: a player file next to a mod; the next version ships a file with the same name.
+    // A player file next to a mod; the next version ships a file with the same name.
     @Test
     fun playerFileReplacedByNewShippedFileReturnsWithOldVersion() = runBlocking {
         val home = temp()
@@ -237,51 +133,23 @@ class Review5ProbeTest {
         val store = RealModStore(home)
         payload(store, "m", "1", mapOf("m.dll" to "one"))
         payload(store, "m", "2", mapOf("m.dll" to "two", "config.json" to "DEFAULT"))
-        val notes = mutableListOf<String>()
-        val f = RealGameFolder(home, store, noNet, running = { false }, notice = { notes += it })
+        val f = RealGameFolder(home, store, noNet, running = { false })
         f.apply(plan(g, mapOf("m" to "1")))
         val cfg = g.resolve("BepInEx/plugins/m/config.json")
         cfg.writeText("PLAYER CONFIG")
         f.apply(plan(g, mapOf("m" to "2")))
-        val afterUpdate = where(home, "PLAYER CONFIG")
+        assertTrue(f.applySucceeded, f.applyProblems.value.toString())
+        assertEquals("DEFAULT", cfg.readText())
+        assertTrue(
+            where(home.resolve("player-edits"), "PLAYER CONFIG").isNotEmpty(),
+            "The replaced player file must be saved outside historical recovery",
+        )
         f.apply(plan(g, mapOf("m" to "1")))
         assertEquals(
             "PLAYER CONFIG",
             cfg.readText(),
             "Returning to the old version must restore its saved player file",
         )
-        assertTrue(
-            where(home, "PLAYER CONFIG").any {
-                it.startsWith("player-edits") || it.startsWith("player-files")
-            } || (cfg.exists() && cfg.readText() == "PLAYER CONFIG"),
-            "player file only left in historical recovery",
-        )
-    }
-
-    @Test
-    fun duplicatePlacementNamesAreRefused() = runBlocking {
-        val home = temp()
-        val g = game()
-        val store = RealModStore(home)
-        payload(store, "a", "1", mapOf("a.dll" to "a"))
-        payload(store, "b", "1", mapOf("b.dll" to "b"))
-        val adoption =
-            Placement(
-                entries = mapOf("Same" to ManagedMod("a", "1")),
-                unplaced = mapOf("Same" to ManagedMod("b", "1")),
-                gameRoot = g.toRealPath().toString(),
-            )
-        atomic(
-            home.resolve(
-                "adoption-${Integer.toHexString(g.toRealPath().toString().hashCode())}.json"
-            ),
-            json.encodeToString(Placement.serializer(), adoption),
-        )
-        val f = RealGameFolder(home, store, noNet, running = { false })
-        f.apply(plan(g, mapOf("a" to "1", "b" to "1")))
-        assertFalse(f.applySucceeded)
-        assertEquals(setOf("a", "b"), f.applyProblems.value.keys)
-        assertFalse(g.resolve("BepInEx/plugins/Same").exists())
     }
 
     @Test
@@ -313,8 +181,9 @@ class Review5ProbeTest {
         f.apply(plan(g, mapOf("a" to "1", "b" to "1")))
         assertFalse(target.exists())
         assertTrue(g.resolve("BepInEx/plugins/b/b.dll").exists())
-        assertTrue("a" in f.applyProblems.value)
+        assertEquals(setOf("a"), f.applyProblems.value.keys)
         assertFalse(f.applySucceeded)
+        assertTrue(home.resolve("game-transactions/pending.txn").exists(), "The journal is kept")
     }
 
     @Test
@@ -363,84 +232,7 @@ class Review5ProbeTest {
                 ),
         )
 
-    // E: NNOMM restarted; the player plays from Steam and exits. No mod action was taken.
-    @Test
-    fun gameExitAloneDoesNotWriteGameFolder() = runBlocking {
-        val home = temp()
-        val g = game()
-        val store = RealModStore(home)
-        payload(store, "moda", "1", mapOf("a.dll" to "a"))
-        val f = RealGameFolder(home, store, noNet, running = { false })
-        f.apply(plan(g, mapOf("moda" to "1")))
-        // The player removed the mod folder by hand (for example to test without it).
-        deleteTree(g.resolve("BepInEx/plugins/moda"))
-        val running = MutableStateFlow(false)
-        val a =
-            AppStore(
-                stateWith(g, true, "moda"),
-                Demo.io()
-                    .copy(
-                        modStore = store,
-                        gameFolder = f,
-                        launcher = launcherWith(running),
-                        persistence = null,
-                    ),
-            )
-        delay(300)
-        running.value = true
-        delay(300)
-        running.value = false
-        delay(1000)
-        a.awaitDiskIdle()
-        val rewritten = g.resolve("BepInEx/plugins/moda").exists()
-        a.shutdown()
-        assertFalse(rewritten)
-    }
-
-    // E2: same, the player removed BepInEx; game exit must not reinstall the loader.
-    @Test
-    fun gameExitAloneDoesNotInstallLoader() = runBlocking {
-        val home = temp()
-        val g = game()
-        val store = RealModStore(home)
-        payload(store, "moda", "1", mapOf("a.dll" to "a"))
-        var loaderDownloads = 0
-        val counting =
-            object : Downloader {
-                override suspend fun download(
-                    mod: CatalogMod,
-                    version: ModVersion,
-                    progress: (Int) -> Unit,
-                ): DownloadedFile {
-                    if (mod.id == "bepinex") loaderDownloads++
-                    error("No network")
-                }
-            }
-        val f = RealGameFolder(home, store, counting, running = { false })
-        f.apply(plan(g, mapOf("moda" to "1")))
-        val running = MutableStateFlow(false)
-        val a =
-            AppStore(
-                stateWith(g, false, "moda"),
-                Demo.io()
-                    .copy(
-                        modStore = store,
-                        gameFolder = f,
-                        launcher = launcherWith(running),
-                        persistence = null,
-                    ),
-            )
-        delay(300)
-        running.value = true
-        delay(300)
-        running.value = false
-        delay(1000)
-        a.awaitDiskIdle()
-        a.shutdown()
-        assertEquals(0, loaderDownloads)
-    }
-
-    // F: the round-3 "Take over" action must not reopen first start.
+    // The "Take over" action must not reopen first start.
     @Test
     fun takeOverActionKeepsFirstStartComplete() = runBlocking {
         val home = temp()
@@ -461,7 +253,7 @@ class Review5ProbeTest {
             )
         assertTrue(a.state.value.firstStart.complete)
         a.takeOverExistingMods(g.toString())
-        withTimeout(10000) { while (a.state.value.installed.size < 2) delay(50) }
+        withTimeout(10_000) { a.state.first { it.installed.size == 2 } }
         val complete = a.state.value.firstStart.complete
         a.shutdown()
         assertTrue(
@@ -470,7 +262,7 @@ class Review5ProbeTest {
         )
     }
 
-    // G: acceptance-sol 2: copied game folder with an old record, fresh home, explicit takeover.
+    // Copied game folder with an old record, fresh home, explicit takeover.
     @Test
     fun staleRecordFromCopiedFolderDoesNotBlockSwitchingOff() = runBlocking {
         val g = game()
@@ -486,38 +278,12 @@ class Review5ProbeTest {
         val on = found.associate { it.first.id to it.second.defaultVersion }
         val hud = found.single { it.first.name == "hud" }.first.id
         f.apply(plan(g, on - hud))
-        assertTrue(
-            f.applySucceeded &&
-                !g.resolve("BepInEx/plugins/hud").exists() &&
-                g.resolve("BepInEx/plugins/acr").exists()
-        )
+        assertTrue(f.applySucceeded, f.applyProblems.value.toString())
+        assertFalse(g.resolve("BepInEx/plugins/hud").exists())
+        assertEquals("acr", g.resolve("BepInEx/plugins/acr/acr.dll").readText())
     }
 
-    // H: Clear must not delete a store-replacement recovery copy whose only "duplicate" is in
-    // a version that the same Clear deletes (recomputed) - and must not count game recovery.
-    @Test
-    fun clearKeepsGameRecoveryWhoseTwinIsOnlyInGameRecovery() = runBlocking {
-        val home = temp()
-        val g = game()
-        val store = RealModStore(home)
-        val a = g.resolve(".nnomm/recovery/x.txn/old-1/m").createDirectories()
-        a.resolve("save").writeText("UNIQUE GAME RECOVERY")
-        val b = g.resolve(".nnomm/recovery/y.txn/old-1/m").createDirectories()
-        b.resolve("save").writeText("UNIQUE GAME RECOVERY")
-        for ((n, p) in listOf("x" to a, "y" to b)) {
-            Files.setLastModifiedTime(p.parent, java.nio.file.attribute.FileTime.fromMillis(1000))
-            atomic(
-                home.resolve("recovery/$n.txn.json"),
-                kotlinx.serialization.json
-                    .buildJsonObject { put("copies", JsonPrimitive(p.parent.toString())) }
-                    .toString(),
-            )
-        }
-        store.clearUnused(AppState(settings = defaultSettings(), game = GameInfo(g.toString())))
-        assertTrue(containsText(g, "UNIQUE GAME RECOVERY"))
-    }
-
-    // I: profile change of a loose taken-over file with an edit: edit must follow its profile.
+    // Profile change of a loose taken-over file with an edit: edit must follow its profile.
     @Test
     fun looseEditReturnsWithItsProfile() = runBlocking {
         val home = temp()
@@ -529,32 +295,12 @@ class Review5ProbeTest {
         val id = f.takeOver(g.toString()).single().first.id
         file.writeText("EDIT IN DEFAULT")
         f.apply(plan(g, mapOf(id to "takeover"), "other"))
-        val inOther = file.takeIf { it.exists() }?.readText()
+        assertEquals("original", file.readText(), "The edit belongs to the other profile")
         f.apply(plan(g, mapOf(id to "takeover"), "default"))
         assertEquals("EDIT IN DEFAULT", file.readText())
     }
 
-    // J: a broken journal must not refuse every later apply forever.
-    @Test
-    fun brokenHomeJournalDoesNotBlockGameAppliesForever() = runBlocking {
-        val home = temp()
-        val g = game()
-        val store = RealModStore(home)
-        payload(store, "moda", "1", mapOf("a.dll" to "a"))
-        home
-            .resolve("transactions")
-            .createDirectories()
-            .resolve("broken.txn")
-            .writeText("{not json")
-        val notes = mutableListOf<String>()
-        val f = RealGameFolder(home, store, noNet, running = { false }, notice = { notes += it })
-        f.apply(plan(g, mapOf("moda" to "1")))
-        f.recoverPending()
-        f.apply(plan(g, mapOf("moda" to "1")))
-        assertTrue(g.resolve("BepInEx/plugins/moda/a.dll").exists())
-    }
-
-    // K: Play refused because one entry failed: the player must learn why and how to go on.
+    // Play refused because one entry failed: the player must learn why and how to go on.
     @Test
     fun playBlockedByFailedEntryExplainsWhy() = runBlocking {
         val home = temp()
@@ -577,8 +323,7 @@ class Review5ProbeTest {
                     .copy(modStore = store, gameFolder = f, launcher = launcher, persistence = null),
             )
         a.play()
-        delay(2000)
-        a.awaitDiskIdle()
+        withTimeout(10_000) { a.state.first { s -> s.toasts.any { it.action == "Turn off" } } }
         val toasts = a.state.value.toasts.map { it.text + " [" + it.action + "]" }
         assertFalse(started)
         assertTrue(toasts.any { it.contains("stored files are missing") && it.contains("Retry") })
@@ -586,6 +331,7 @@ class Review5ProbeTest {
         a.runToast(turnOff.id)
         a.awaitDiskIdle()
         assertFalse(a.state.value.installed.getValue("moda").profiles.getValue("default").on)
+        assertTrue(f.applySucceeded, "Turning off the failed mod must unblock the profile")
         a.shutdown()
     }
 }

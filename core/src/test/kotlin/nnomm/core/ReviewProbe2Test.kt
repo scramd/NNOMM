@@ -24,10 +24,10 @@ class ReviewProbe2Test {
     fun slowTransferRetriesUsesManifestNameAndIgnoresRequestDeadline() = runBlocking {
         val home = Files.createTempDirectory("nnomm-transfer-").also { temporary.add(it) }
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        var requests = 0
+        val requests = java.util.concurrent.atomic.AtomicInteger()
         server.createContext("/download") { ex ->
             try {
-                if (++requests < 3) {
+                if (requests.incrementAndGet() < 3) {
                     ex.sendResponseHeaders(503, -1)
                 } else {
                     ex.sendResponseHeaders(200, 4096)
@@ -65,7 +65,7 @@ class ReviewProbe2Test {
                 ) {
                     progress += it
                 }
-            assertEquals(3, requests)
+            assertEquals(3, requests.get())
             assertEquals("Manifest.dll", java.nio.file.Path.of(file.path).name)
             assertEquals(4096, java.nio.file.Path.of(file.path).fileSize())
             assertEquals(progress.distinct(), progress)
@@ -88,24 +88,68 @@ class ReviewProbe2Test {
         assertEquals(Side.BOTH, mods.first().side)
     }
 
-    @Test
-    fun tarGzipUsesContentAndRejectsLinks() = runBlocking {
-        val home = Files.createTempDirectory("nnomm-tar-").also { temporary.add(it) }
-        val archive = home.resolve("extensionless")
+    private fun tarGzip(
+        file: java.nio.file.Path,
+        write: org.apache.commons.compress.archivers.tar.TarArchiveOutputStream.() -> Unit,
+    ) =
         org.apache.commons.compress.compressors.gzip
-            .GzipCompressorOutputStream(Files.newOutputStream(archive))
+            .GzipCompressorOutputStream(Files.newOutputStream(file))
             .use { gzip ->
-                org.apache.commons.compress.archivers.tar.TarArchiveOutputStream(gzip).use { tar ->
-                    val entry =
-                        org.apache.commons.compress.archivers.tar.TarArchiveEntry("nested/mod.dll")
-                    entry.size = 4
-                    tar.putArchiveEntry(entry)
-                    tar.write("good".toByteArray())
-                    tar.closeArchiveEntry()
+                org.apache.commons.compress.archivers.tar.TarArchiveOutputStream(gzip).use {
+                    it.write()
                 }
             }
+
+    private fun org.apache.commons.compress.archivers.tar.TarArchiveOutputStream.addFile(
+        name: String,
+        text: String,
+    ) {
+        val entry = org.apache.commons.compress.archivers.tar.TarArchiveEntry(name)
+        entry.size = text.length.toLong()
+        putArchiveEntry(entry)
+        write(text.toByteArray())
+        closeArchiveEntry()
+    }
+
+    @Test
+    fun tarGzipIsRecognizedByContentWithoutExtension() = runBlocking {
+        val home = Files.createTempDirectory("nnomm-tar-").also { temporary.add(it) }
+        val archive = home.resolve("extensionless")
+        tarGzip(archive) { addFile("nested/mod.dll", "good") }
         val store = RealModStore(home)
         store.put("m", "1", nnomm.core.io.DownloadedFile(archive.toString()))
         assertEquals("good", store.version("m", "1").resolve("nested/mod.dll").readText())
+    }
+
+    @Test
+    fun tarGzipWithLinksIsRejectedAndKeepsStoredVersion() = runBlocking {
+        val home = Files.createTempDirectory("nnomm-tar-").also { temporary.add(it) }
+        val store = RealModStore(home)
+        val good = home.resolve("good")
+        tarGzip(good) { addFile("mod.dll", "good") }
+        store.put("m", "1", nnomm.core.io.DownloadedFile(good.toString()))
+        val links =
+            mapOf(
+                "symbolic" to org.apache.commons.compress.archivers.tar.TarConstants.LF_SYMLINK,
+                "hard" to org.apache.commons.compress.archivers.tar.TarConstants.LF_LINK,
+            )
+        for ((kind, type) in links) {
+            val archive = home.resolve(kind)
+            tarGzip(archive) {
+                addFile("mod.dll", "from archive with $kind link")
+                val link =
+                    org.apache.commons.compress.archivers.tar.TarArchiveEntry("link.dll", type)
+                link.linkName = "../../outside"
+                putArchiveEntry(link)
+                closeArchiveEntry()
+            }
+            val error =
+                assertFailsWith<IllegalArgumentException>(kind) {
+                    store.put("m", "1", nnomm.core.io.DownloadedFile(archive.toString()))
+                }
+            assertEquals("Unsafe TAR entry", error.message)
+            assertEquals("good", store.version("m", "1").resolve("mod.dll").readText())
+            assertEquals(emptyList(), home.resolve("staging").listDirectoryEntries())
+        }
     }
 }

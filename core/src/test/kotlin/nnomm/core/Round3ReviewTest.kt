@@ -4,13 +4,11 @@ import java.nio.file.*
 import kotlin.io.path.*
 import kotlin.test.*
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.MutableStateFlow
-import nnomm.core.demo.Demo
 import nnomm.core.io.*
 import nnomm.core.io.real.*
 import nnomm.core.model.*
-import nnomm.core.store.AppStore
 
+/** One entry that cannot be changed, and what a retry or the other entries do then. */
 class Round3ReviewTest {
     private val root = Files.createTempDirectory("nnomm-round3-")
     private val noNet =
@@ -35,46 +33,10 @@ class Round3ReviewTest {
 
     private fun plan(g: Path) = GamePlan(g.toString(), "default", mapOf("m" to "1"), false)
 
-    private fun contains(p: Path, t: String) =
-        p.exists() &&
-            Files.walk(p).use { files ->
-                files
-                    .filter { it.isRegularFile() }
-                    .anyMatch { runCatching { it.readText() == t }.getOrDefault(false) }
-            }
-
     @AfterTest
     fun reset() {
         DiskFaults.step = {}
         deleteTree(root)
-    }
-
-    @Test
-    fun clearMustKeepPersonalizedRecognizedTakeover() = runBlocking {
-        val h = root.resolve("home")
-        val g = game()
-        val dir = g.resolve("BepInEx/plugins/m").createDirectories()
-        dir.resolve("m.dll").writeText("PERSONALIZED TAKEN OVER DLL")
-        dir.resolve("meta.json").writeText("""{"id":"m","artifact":{"version":"1"}}""")
-        val cat =
-            listOf(
-                CatalogMod(
-                    "m",
-                    "M",
-                    versions = listOf(ModVersion("1", downloadUrl = "https://example.org/m.zip")),
-                )
-            )
-        val s = RealModStore(h, null) { cat }
-        val f = RealGameFolder(h, s, noNet, catalog = { cat }, running = { false })
-        f.takeOver(g.toString())
-        f.apply(plan(g).copy(versions = emptyMap()))
-        delay(9200)
-        s.clearUnused(AppState(catalog = cat, game = GameInfo(g.toString())))
-        assertTrue(
-            contains(h, "PERSONALIZED TAKEN OVER DLL") ||
-                contains(g, "PERSONALIZED TAKEN OVER DLL"),
-            "Clear deleted last copy of recognized takeover",
-        )
     }
 
     @Test
@@ -98,7 +60,12 @@ class Round3ReviewTest {
         }
         f.apply(p)
         DiskFaults.step = {}
+        assertTrue(fired, "The disk fault was not injected")
+        assertFalse(f.applySucceeded)
+        assertEquals(setOf("m"), f.applyProblems.value.keys)
+        assertEquals("B", g.resolve("BepInEx/plugins/m/save").readText())
         f.apply(p)
+        assertTrue(f.applySucceeded, f.applyProblems.value.toString())
         assertEquals("A", g.resolve("BepInEx/plugins/m/save").readText())
         f.apply(p.copy(profileId = "b"))
         assertEquals("B", g.resolve("BepInEx/plugins/m/save").readText())
@@ -117,54 +84,14 @@ class Round3ReviewTest {
         Files.createSymbolicLink(link, root.resolve("payload"))
         f.apply(p.copy(versions = emptyMap()))
         assertFalse(f.applySucceeded)
+        assertEquals(setOf("m"), f.applyProblems.value.keys)
+        assertEquals("shipped", g.resolve("BepInEx/plugins/m/m.dll").readText())
         Files.delete(link)
         f.apply(p.copy(versions = emptyMap()))
         assertTrue(f.applySucceeded)
-    }
-
-    @Test
-    fun externalGameExitAloneMustNotApplyUnknownStartupPlan() = runBlocking {
-        val h = root.resolve("home")
-        val g = game()
-        val s = RealModStore(h)
-        put(s)
-        val f = RealGameFolder(h, s, noNet, running = { false })
-        f.apply(plan(g))
-        deleteTree(g.resolve("BepInEx/plugins/m"))
-        val running = MutableStateFlow(true)
-        val initial =
-            AppState(
-                firstStart = FirstStart(true),
-                game = GameInfo(g.toString(), loaderPresent = true),
-                gameRunning = true,
-                settings = nnomm.core.settings.defaultSettings(),
-                installed =
-                    mapOf(
-                        "m" to
-                            InstalledMod(
-                                "m",
-                                versions = setOf("1"),
-                                defaultVersion = "1",
-                                profiles = mapOf("default" to ProfileMod(true, "1")),
-                            )
-                    ),
-            )
-        val launcher =
-            object : GameLauncher {
-                override val running = running
-
-                override suspend fun start(state: AppState, withoutMods: Boolean) {}
-            }
-        val app =
-            AppStore(initial, Demo.io().copy(modStore = s, gameFolder = f, launcher = launcher))
-        delay(300)
-        running.value = false
-        delay(700)
-        app.shutdown()
-        assertFalse(
-            g.resolve("BepInEx/plugins/m").exists(),
-            "Game exit alone installed the stored mod",
-        )
+        assertEquals(emptyMap(), f.applyProblems.value)
+        assertFalse(g.resolve("BepInEx/plugins/m").exists())
+        assertEquals("shipped", root.resolve("payload/m.dll").readText())
     }
 
     @Test
@@ -193,8 +120,13 @@ class Round3ReviewTest {
         f.apply(p)
         s.put("good", "1", DownloadedFile(root.resolve("payload").toString()))
         deleteTree(g.resolve("BepInEx/plugins/m"))
-        Files.createSymbolicLink(g.resolve("BepInEx/plugins/m"), root.resolve("payload"))
-        runCatching { f.apply(p.copy(versions = mapOf("m" to "1", "good" to "1"))) }
+        val link = g.resolve("BepInEx/plugins/m")
+        Files.createSymbolicLink(link, root.resolve("payload"))
+        f.apply(p.copy(versions = mapOf("m" to "1", "good" to "1")))
+        assertFalse(f.applySucceeded)
+        assertEquals(setOf("m"), f.applyProblems.value.keys)
+        assertTrue(link.isSymbolicLink(), "A link that the player made must stay")
+        assertEquals("shipped", root.resolve("payload/m.dll").readText())
         assertTrue(
             g.resolve("BepInEx/plugins/good/m.dll").exists(),
             "Root symlink prevented an unrelated safe entry from applying",

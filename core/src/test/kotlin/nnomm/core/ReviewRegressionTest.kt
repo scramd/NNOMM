@@ -43,10 +43,10 @@ class ReviewRegressionTest {
                     ),
                 settings = defaultSettings(),
             )
-        browseList(s)
+        assertTrue(browseList(s).isNotEmpty())
         browseSections(s)
-        libCounts(s)
-        libList(s)
+        assertEquals(1, libCounts(s)["all"])
+        assertEquals(listOf("removed"), libList(s))
         problems(s, "removed")
         assertEquals("Not in the registry", s.mod("removed").description)
     }
@@ -165,10 +165,64 @@ class ReviewRegressionTest {
                 if (readFails) ConnectionKind.OFFLINE else ConnectionKind.READY,
                 a.state.value.connection.kind,
             )
+            assertEquals(Demo.state().installed, a.state.value.installed)
+            assertEquals(
+                !readFails,
+                a.state.value.toasts.any { it.text.startsWith("Could not save the mod list.") },
+            )
             a.close()
         }
     }
 
+    /** The values that [library300Benchmark] computes for a large Library. */
+    @Test
+    fun libraryCountsAndRowsFollowSwitchesConflictsAndDates() {
+        val day = 86_400_000L
+        fun mod(id: String, date: Long, vararg newer: ModVersion, conflict: String? = null) =
+            CatalogMod(
+                id,
+                "Mod $id",
+                versions =
+                    newer.toList() +
+                        ModVersion(
+                            "1.0",
+                            dateMillis = date * day,
+                            incompatibilities = listOfNotNull(conflict).map { PackageReference(it) },
+                        ),
+            )
+        val mods =
+            listOf(
+                mod("a", 1, conflict = "b"),
+                mod("b", 3),
+                mod("c", 2, ModVersion("2.0"), conflict = "a"),
+            )
+        val s =
+            AppState(
+                catalog = mods,
+                installed =
+                    mods.associate {
+                        it.id to
+                            InstalledMod(
+                                it.id,
+                                versions = setOf("1.0"),
+                                defaultVersion = "1.0",
+                                profiles = mapOf("default" to ProfileMod(it.id != "c", "1.0")),
+                            )
+                    },
+                settings = defaultSettings(),
+                nowMillis = 10 * day,
+            )
+        // The conflict counts for both mods that are on, but not for the mod that is off.
+        assertEquals(
+            mapOf("all" to 3, "on" to 2, "off" to 1, "upd" to 1, "local" to 0, "prob" to 2),
+            libCounts(s),
+        )
+        val rows = libraryView(s, LibraryFilter(sort = LibrarySort.UPD))
+        assertEquals(listOf("b", "c", "a"), rows.map { it.id }, "The newest release comes first")
+        assertEquals(listOf(true, false, true), rows.map { it.on })
+    }
+
+    /** Has a time budget, so it runs only in the performanceTests task. */
     @Test
     fun library300Benchmark() {
         val mods =
