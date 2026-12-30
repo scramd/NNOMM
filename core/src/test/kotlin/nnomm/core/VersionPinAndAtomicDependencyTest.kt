@@ -835,5 +835,50 @@ class VersionPinAndAtomicDependencyTest {
             assertEquals("1.0.0", verOf(mixedUpgradeStore.state.value, "up-a"))
             assertFalse(isOn(mixedUpgradeStore.state.value, "up-a"))
             assertFalse(isOn(mixedUpgradeStore.state.value, "up-b"))
+
+            // Undo of cyclic newly installed dependencies (P -> A -> B -> A) removes all three.
+            val cycA =
+                modWithVersions(
+                    "cyc-a",
+                    "Cyc A",
+                    ModVersion("1.0.0", dependencies = listOf(PackageReference("cyc-b"))),
+                )
+            val cycB =
+                modWithVersions(
+                    "cyc-b",
+                    "Cyc B",
+                    ModVersion("1.0.0", dependencies = listOf(PackageReference("cyc-a"))),
+                )
+            val cycP =
+                modWithVersions(
+                    "cyc-p",
+                    "Cyc P",
+                    ModVersion("1.0.0", dependencies = listOf(PackageReference("cyc-a"))),
+                )
+            val cycleStore =
+                AppStore(
+                    AppState(
+                        catalog = listOf(cycA, cycB, cycP),
+                        profiles = listOf(Profile("default", "Default")),
+                        profileId = "default",
+                        settings =
+                            SettingsValues(general = mapOf("autoDeps" to JsonPrimitive("true"))),
+                        connection = CatalogConnection(ConnectionKind.READY, 1L),
+                    ),
+                    fakeIo(),
+                    backgroundScope,
+                )
+            cycleStore.install("cyc-p")
+            advanceTimeBy(500)
+            runCurrent()
+            assertTrue(isOn(cycleStore.state.value, "cyc-p"))
+            assertTrue(isOn(cycleStore.state.value, "cyc-a"))
+            assertTrue(isOn(cycleStore.state.value, "cyc-b"))
+            cycleStore.undo()
+            advanceTimeBy(500)
+            runCurrent()
+            assertNull(cycleStore.state.value.installed["cyc-p"])
+            assertNull(cycleStore.state.value.installed["cyc-a"])
+            assertNull(cycleStore.state.value.installed["cyc-b"])
         }
 }
