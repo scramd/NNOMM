@@ -64,10 +64,9 @@ class EntryAttackTest {
         f.takeOver(g.toString())
         file.writeText("UNIQUE LOOSE EDIT")
         f.apply(plan(g))
-        assertTrue(
-            contains(h, "UNIQUE LOOSE EDIT") || contains(g, "UNIQUE LOOSE EDIT"),
-            "Loose edit lost everywhere",
-        )
+        assertTrue(f.applySucceeded, "Removal did not finish")
+        assertFalse(file.exists(), "The mod is still in the game")
+        assertTrue(contains(h, "UNIQUE LOOSE EDIT"), "Lost the player's edited DLL")
     }
 
     @Test
@@ -127,7 +126,9 @@ class EntryAttackTest {
         DiskFaults.step = {
             if (it == "promoted" && cfg.exists() && cfg.readText() == "OTHER") throw DiskCrash()
         }
-        assertFails { f.apply(plan(g).copy(profileId = "other", ownSettings = true)) }
+        assertFailsWith<DiskCrash> {
+            f.apply(plan(g).copy(profileId = "other", ownSettings = true))
+        }
         DiskFaults.step = {}
         f.recoverPending()
         f.apply(plan(g).copy(profileId = "other", ownSettings = true))
@@ -146,7 +147,7 @@ class EntryAttackTest {
         t.resolve("save").writeText("unique")
         val bad = h.resolve("commit").createDirectories()
         DiskFaults.step = { if (it == "promoted") throw DiskCrash() }
-        assertFails {
+        assertFailsWith<DiskCrash> {
             replaceTree(t, null, h.resolve("game-transactions"), afterCommit = bad to "{}")
         }
         DiskFaults.step = {}
@@ -164,10 +165,15 @@ class EntryAttackTest {
             t.resolve("old").writeText("old")
             val src = h.resolve("src").createDirectories()
             src.resolve("new").writeText("new")
+            val injected = java.io.IOException("No space left on device (injected)")
+            var fired = false
             DiskFaults.step = {
-                if (it == phase) throw java.io.IOException("No space left on device (injected)")
+                if (it == phase) {
+                    fired = true
+                    throw injected
+                }
             }
-            runCatching {
+            val result = runCatching {
                 replaceTree(
                     t,
                     src,
@@ -176,9 +182,15 @@ class EntryAttackTest {
                 )
             }
             DiskFaults.step = {}
+            assertTrue(fired, "$phase was never reached")
             recoverTransactions(h.resolve("game-transactions"))
             assertTrue(contains(h, "old"))
-            assertTrue(t.exists())
+            // Promotion is the commit point: a later failure completes instead of rolling back.
+            val committed = phase == "promoted"
+            assertSame(if (committed) null else injected, result.exceptionOrNull(), phase)
+            assertEquals(committed, t.resolve("new").exists(), phase)
+            assertEquals(!committed, t.resolve("old").exists(), phase)
+            assertEquals(committed, h.resolve("ownership").exists(), phase)
         }
     }
 
@@ -345,6 +357,7 @@ class EntryAttackTest {
         }
         f.apply(plan(g, "m"))
         DiskFaults.step = {}
+        assertTrue(fired, "The injected failure was never reached")
         val placement =
             json.decodeFromString<Placement>(
                 g.resolve("BepInEx/plugins/.nnomm-state.json").readText()
@@ -375,6 +388,7 @@ class EntryAttackTest {
         }
         f.apply(plan(g, "m"))
         DiskFaults.step = {}
+        assertTrue(fired, "The injected failure was never reached")
         val placement =
             json.decodeFromString<Placement>(
                 g.resolve("BepInEx/plugins/.nnomm-state.json").readText()
@@ -393,7 +407,7 @@ class EntryAttackTest {
         val src = h.resolve("input").createDirectories()
         src.resolve("new").writeText("new")
         DiskFaults.step = { if (it == "old-moved") throw DiskCrash() }
-        assertFails {
+        assertFailsWith<DiskCrash> {
             replaceTree(
                 t,
                 src,
@@ -402,7 +416,7 @@ class EntryAttackTest {
             )
         }
         DiskFaults.step = { if (it == "recovery-staged-deleted") throw DiskCrash() }
-        assertFails { recoverTransactions(h.resolve("game-transactions")) }
+        assertFailsWith<DiskCrash> { recoverTransactions(h.resolve("game-transactions")) }
         DiskFaults.step = {}
         recoverTransactions(h.resolve("game-transactions"))
         assertEquals("old", t.resolve("old").readText())
@@ -425,6 +439,7 @@ class EntryAttackTest {
         DiskFaults.step = { if (it == "prepared") running = true }
         f.apply(plan(g, "m"))
         DiskFaults.step = {}
+        assertTrue(running, "Preparation was never reached")
         assertFalse(
             g.resolve("BepInEx/plugins/m/mod.dll").exists(),
             "Game started while staging but mod was promoted anyway",
@@ -449,7 +464,7 @@ class EntryAttackTest {
             val src = h.resolve("source").createDirectories()
             src.resolve("new").writeText("new")
             DiskFaults.step = { if (it == phase) throw DiskCrash() }
-            assertFails {
+            assertFailsWith<DiskCrash> {
                 replaceTree(
                     t,
                     if (remove) null else src,
@@ -464,6 +479,9 @@ class EntryAttackTest {
             val committed =
                 phase in listOf("promoted", "ownership-published", "journal-deleted") ||
                     (!remove && phase == "new-rename-before-journal")
+            // Both versions use the same folder, so its presence alone cannot tell them apart.
+            assertEquals(committed && !remove, t.resolve("new").exists(), phase)
+            assertEquals(!committed && exists, t.resolve("old").exists(), phase)
             if (committed) {
                 assertEquals(!remove, t.exists())
                 assertEquals("new", h.resolve("ownership").readText())

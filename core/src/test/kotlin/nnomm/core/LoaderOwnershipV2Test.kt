@@ -191,7 +191,8 @@ class LoaderOwnershipV2Test {
                 DiskFaults.beforeMove = {
                     if (it == proxy) throw AccessDeniedException(it.toString())
                 }
-                runCatching {
+                // Without this refusal the scenario is not a retry.
+                assertFailsWith<AccessDeniedException> {
                     if (scenario == "retry-install") f.folder.installLoader(f.game.toString())
                     else f.folder.removeLoader(f.game.toString())
                 }
@@ -222,6 +223,7 @@ class LoaderOwnershipV2Test {
                     DiskFaults.step = {}
                 }
             if (!crashed) {
+                assertTrue(hits < n, "$scenario/$step#$n swallowed the injected crash")
                 maxHits[scenario to step] = hits
                 f.home.toFile().deleteRecursively()
                 roots.remove(f.home)
@@ -248,13 +250,25 @@ class LoaderOwnershipV2Test {
                     }
             }
             if (recoveryCrash) {
+                // Only an unfinished file journal has staged files to clean up. Later crash
+                // points leave just the ownership record, so no second crash is possible.
+                val journalPending = pendingTransactions(f.home.resolve("transactions"))
                 var h = 0
                 DiskFaults.step = { if (it == "recovery-staged-deleted" && ++h == 1) throw Crash() }
-                try {
-                    restart(f).folder.recoverPending()
-                } catch (_: Crash) {} finally {
-                    DiskFaults.step = {}
-                }
+                val recoveryCrashed =
+                    try {
+                        restart(f).folder.recoverPending()
+                        false
+                    } catch (_: Crash) {
+                        true
+                    } finally {
+                        DiskFaults.step = {}
+                    }
+                assertEquals(
+                    journalPending,
+                    recoveryCrashed,
+                    "$scenario/$step#$n $hand recovery crash",
+                )
             }
             val noticeStart = f.notices.size
             val r = restart(f)
@@ -312,7 +326,8 @@ class LoaderOwnershipV2Test {
             roots.remove(f.home)
         }
         println("PROBE1 runs=$runs")
-        assertTrue(runs >= 1384, "matrix runs=$runs")
+        // 224 crash points, four hand changes, with and without a recovery crash.
+        assertEquals(1792, runs, "Crash and hand-change matrix size")
         assertTrue(
             cats.isEmpty(),
             cats.map { (k, v) -> "$k x${v.size}: ${v.take(2)}" }.joinToString("\n"),
@@ -496,19 +511,14 @@ class LoaderOwnershipV2Test {
                         app.state.value.toasts.none { it.action == "Retry" }
                 ) delay(10)
             }
-            delay(300)
-            println(
-                "PROBE3 installLoader calls=$installCalls toasts=${app.state.value.toasts.map { it.text }}"
-            )
+            app.awaitDiskIdle()
         } finally {
             app.shutdown()
         }
         assertEquals(0, installCalls)
         assertEquals(before, snapshot(f.game).filterKeys { it in before })
-        println("PROBE3 files now: " + snapshot(f.game).keys.sorted())
-        println("PROBE3 owned: " + record(f).read())
         f.folder.removeLoader(f.game.toString())
-        println("PROBE3 after Uninstall: " + snapshot(f.game).keys.sorted())
+        assertEquals(before, snapshot(f.game).filterKeys { it in before })
     }
 
     // 4. Stale removal report: a crash between deleting the removal record and its report.
@@ -671,7 +681,8 @@ class LoaderOwnershipV2Test {
                     }
                 ) delay(10)
             }
-            println("PROBE toasts: " + app.state.value.toasts.map { it.text })
+            val toasts = app.state.value.toasts.map { it.text }
+            assertTrue(toasts.none { it.contains("Could not remove") }, "$toasts")
         } finally {
             app.shutdown()
         }

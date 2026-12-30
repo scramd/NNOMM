@@ -130,7 +130,7 @@ class LoaderOwnershipRegressionTest {
             val f = fixture(false, null)
             val ini = f.game.resolve("doorstop_config.ini")
             DiskFaults.beforeMove = { if (it == ini) throw AccessDeniedException(it.toString()) }
-            val failure = assertFails { f.folder.installLoader(f.game.toString()) }
+            assertFailsWith<AccessDeniedException> { f.folder.installLoader(f.game.toString()) }
             DiskFaults.beforeMove = {}
             assertTrue(pending(f).isEmpty(), "A refused batch must settle its pending record")
             // The player installs BepInEx by hand from the official zip (same bytes).
@@ -272,7 +272,10 @@ class LoaderOwnershipRegressionTest {
                 } finally {
                     DiskFaults.step = {}
                 }
-            if (!crashed) continue
+            if (!crashed) {
+                assertTrue(hits < n, "$scenario/$step#$n swallowed the injected crash")
+                continue
+            }
             runs++
             val r = restart(f)
             r.folder.recoverPending()
@@ -501,7 +504,12 @@ class LoaderOwnershipRegressionTest {
                 try {
                     app.removeEverything()
                     app.shutdown()
-                    println("PROBE remove-all toasts=${app.state.value.toasts.map { it.text }}")
+                    val toasts = app.state.value.toasts.map { it.text }
+                    // Files also remain when removal stops early, so prove it reached the loader.
+                    assertTrue(
+                        toasts.any { it.contains("Existing mod loader files were kept") },
+                        "$toasts",
+                    )
                 } finally {
                     app.shutdown()
                 }

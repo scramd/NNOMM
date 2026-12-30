@@ -156,7 +156,8 @@ class LoaderRecoveryMatrixTest {
         val result =
             try {
                 app.removeEverything()
-                withTimeout(5000) { completed.await() }
+                // Each matrix case can wait behind other builds on the shared machine.
+                withTimeout(180_000) { completed.await() }
             } finally {
                 app.shutdown()
             }
@@ -223,11 +224,13 @@ class LoaderRecoveryMatrixTest {
                 } catch (_: Crash) {
                     true
                 } catch (e: Exception) {
-                    true
+                    // A refusal or timeout is not process death and must not count as a run.
+                    throw AssertionError("$scenario/$step#$n failed without the injected crash", e)
                 } finally {
                     DiskFaults.step = {}
                 }
             if (!crashed) {
+                assertTrue(hits < n, "$scenario/$step#$n swallowed the injected crash")
                 maxN[scenario to step] = hits
                 f.home.toFile().deleteRecursively()
                 roots.remove(f.home)
@@ -245,6 +248,7 @@ class LoaderRecoveryMatrixTest {
                     DiskFaults.step = {}
                 }
             if (!rcrashed) {
+                assertTrue(h < m, "$scenario/$step#$n rc#$m swallowed the injected crash")
                 maxM["$scenario/$step/$n"] = h
                 f.home.toFile().deleteRecursively()
                 roots.remove(f.home)
