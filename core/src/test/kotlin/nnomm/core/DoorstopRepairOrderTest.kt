@@ -5,7 +5,6 @@ import java.util.zip.*
 import kotlin.io.path.*
 import kotlin.test.*
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.first
 import nnomm.core.io.*
 import nnomm.core.io.real.*
 import nnomm.core.model.*
@@ -225,21 +224,13 @@ class DoorstopRepairOrderTest {
                 val game = temp()
                 game.resolve("NuclearOption.exe").writeText("")
                 val ini = game.resolve("doorstop_config.ini").apply { writeBytes(original) }
-                val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-                try {
-                    val launcher =
-                        RealGameLauncher(
-                            home,
-                            scope,
-                            listOf("sh", "-c", "sleep 0.1"),
-                            detect = { false },
-                        )
-                    launcher.start(AppState(game = GameInfo(game.toString())), true)
-                    assertContentEquals(expectedBytes[index], ini.readBytes())
-                    withTimeout(5000) { launcher.running.first { !it } }
+                withFakeGame {
+                    val launcher = RealGameLauncher(home, scope, command, detect = { false })
+                    play(launcher, AppState(game = GameInfo(game.toString())), true) {
+                        assertContentEquals(expectedBytes[index], ini.readBytes())
+                    }
                     assertContentEquals(original, ini.readBytes())
-                } finally {
-                    scope.coroutineContext[Job]!!.cancelAndJoin()
+                    assertTrue(DoorstopRestores(home).read(game).isEmpty())
                 }
             }
         }

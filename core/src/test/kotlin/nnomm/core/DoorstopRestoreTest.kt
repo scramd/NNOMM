@@ -7,7 +7,6 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.io.path.*
 import kotlin.test.*
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.serialization.builtins.*
 import nnomm.core.io.*
@@ -61,50 +60,42 @@ class DoorstopRestoreTest {
         val ini = game.resolve("doorstop_config.ini").apply { writeBytes(original) }
         val blocked = AtomicBoolean(false)
         val notices = CopyOnWriteArrayList<String>()
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        try {
+        withFakeGame {
+            var failures = 0
             val launcher =
                 RealGameLauncher(
                     home,
                     scope,
-                    listOf("sh", "-c", "sleep 0.4"),
+                    command,
                     detect = { false },
                     notice = { notices.add(it) },
                     writeDoorstop = { path, bytes ->
-                        if (blocked.get()) throw AccessDeniedException(path.toString())
+                        if (blocked.get()) {
+                            failures++
+                            throw AccessDeniedException(path.toString())
+                        }
                         Files.write(path, bytes)
                     },
                 )
-            launcher.start(AppState(game = GameInfo(game.toString())), true)
-            blocked.set(true)
-            withTimeout(5000) {
-                launcher.running.first { !it }
-                Unit
-            }
+            val state = AppState(game = GameInfo(game.toString()))
+            play(launcher, state, true) { blocked.set(true) }
             assertFalse(ini.readBytes().contentEquals(original))
             assertFalse(record(home).read().isNullOrEmpty())
             assertEquals(1, notices.size)
-            delay(6500) // Multiple automatic failures still produce one notice.
+            val initialFailures = failures
+            repeat(2) { poll() }
+            assertEquals(initialFailures + 2, failures)
             assertEquals(1, notices.size)
-            val failure =
-                assertFailsWith<DoorstopSettingsFailure> {
-                    launcher.start(AppState(game = GameInfo(game.toString())), false)
-                }
+            val failure = assertFailsWith<DoorstopSettingsFailure> { launcher.start(state, false) }
             assertIs<AccessDeniedException>(failure.cause)
             assertFalse(launcher.running.value)
             assertEquals(1, notices.size) // Retry does not flood notices.
             blocked.set(false)
-            awaitCondition { record(home).read().isNullOrEmpty() }
+            poll()
+            assertTrue(record(home).read().isNullOrEmpty())
             assertContentEquals(original, ini.readBytes())
-            launcher.start(AppState(game = GameInfo(game.toString())), true)
-            blocked.set(true)
-            withTimeout(5000) {
-                launcher.running.first { !it }
-                Unit
-            }
+            play(launcher, state, true) { blocked.set(true) }
             assertEquals(2, notices.size) // A resolved failure permits a new notice.
-        } finally {
-            scope.cancelAndJoin()
         }
     }
 
@@ -117,13 +108,12 @@ class DoorstopRestoreTest {
         save(home, ini)
         val blocked = AtomicBoolean(true)
         val notices = CopyOnWriteArrayList<String>()
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        try {
+        withFakeGame {
             val launcher =
                 RealGameLauncher(
                     home,
                     scope,
-                    listOf("sh", "-c", "sleep 0.2"),
+                    command,
                     detect = { false },
                     notice = { notices.add(it) },
                     writeDoorstop = { path, bytes ->
@@ -135,15 +125,10 @@ class DoorstopRestoreTest {
             assertFalse(record(home).read().isNullOrEmpty())
             assertEquals(1, notices.size)
             blocked.set(false)
-            launcher.start(AppState(game = GameInfo(game.toString())), false)
-            assertContentEquals(original, ini.readBytes())
-            assertTrue(record(home).read().isNullOrEmpty())
-            withTimeout(5000) {
-                launcher.running.first { !it }
-                Unit
+            play(launcher, AppState(game = GameInfo(game.toString())), false) {
+                assertContentEquals(original, ini.readBytes())
+                assertTrue(record(home).read().isNullOrEmpty())
             }
-        } finally {
-            scope.cancelAndJoin()
         }
     }
 
@@ -252,13 +237,12 @@ class DoorstopRestoreTest {
             val bIni = b.resolve("doorstop_config.ini").apply { writeBytes(original) }
             save(home, aIni)
             val notices = CopyOnWriteArrayList<String>()
-            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-            try {
+            withFakeGame {
                 val launcher =
                     RealGameLauncher(
                         home,
                         scope,
-                        listOf("sh", "-c", "sleep 0.2"),
+                        command,
                         detect = { false },
                         notice = { notices.add(it) },
                         writeDoorstop = { path, bytes ->
@@ -267,8 +251,9 @@ class DoorstopRestoreTest {
                         },
                     )
                 for (withoutMods in listOf(false, true)) {
-                    launcher.start(AppState(game = GameInfo(b.toString())), withoutMods)
-                    withTimeout(5000) { launcher.running.first { !it } }
+                    play(launcher, AppState(game = GameInfo(b.toString())), withoutMods) {
+                        assertEquals(!withoutMods, bIni.readBytes().contentEquals(original))
+                    }
                     assertContentEquals(original, bIni.readBytes())
                     assertEquals("disabled", aIni.readText())
                     assertTrue(DoorstopRestores(home).read(a).isNotEmpty())
@@ -279,8 +264,6 @@ class DoorstopRestoreTest {
                 assertFailsWith<DoorstopSettingsFailure> {
                     launcher.start(AppState(game = GameInfo(a.toString())), false)
                 }
-            } finally {
-                scope.cancelAndJoin()
             }
         }
 
@@ -364,13 +347,12 @@ class DoorstopRestoreTest {
         val ini = game.resolve("doorstop_config.ini").apply { writeBytes(original) }
         val notices = CopyOnWriteArrayList<String>()
         var writes = 0
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        try {
+        withFakeGame {
             val launcher =
                 RealGameLauncher(
                     home,
                     scope,
-                    listOf("sh", "-c", "true"),
+                    command,
                     detect = { false },
                     notice = { notices.add(it) },
                     writeDoorstop = { path, _ ->
@@ -383,12 +365,10 @@ class DoorstopRestoreTest {
             }
             assertContentEquals(original, ini.readBytes())
             assertTrue(record(home).read().isNullOrEmpty())
-            delay(3200) // Periodic retries must not rewrite an unchanged read-only INI.
-            launcher.start(AppState(game = GameInfo(game.toString())), false)
+            poll() // Periodic retries must not rewrite an unchanged read-only INI.
+            play(launcher, AppState(game = GameInfo(game.toString())), false)
             assertEquals(1, writes)
             assertTrue(notices.isEmpty())
-        } finally {
-            scope.cancelAndJoin()
         }
     }
 
@@ -483,13 +463,12 @@ class DoorstopRestoreTest {
         val ini = game.resolve("doorstop_config.ini").apply { writeBytes(original) }
         val locked = AtomicBoolean(false)
         val notices = CopyOnWriteArrayList<String>()
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        try {
+        withFakeGame {
             val launcher =
                 RealGameLauncher(
                     home,
                     scope,
-                    listOf("sh", "-c", "true"),
+                    command,
                     detect = { false },
                     notice = { notices.add(it) },
                     readDoorstop = { path ->
@@ -511,11 +490,9 @@ class DoorstopRestoreTest {
             assertTrue(DoorstopRestores(home).read(game).isNotEmpty())
             assertContentEquals(original, ini.readBytes())
             locked.set(false)
-            launcher.start(AppState(game = GameInfo(game.toString())), false)
+            play(launcher, AppState(game = GameInfo(game.toString())), false)
             assertTrue(DoorstopRestores(home).read(game).isEmpty())
             assertTrue(notices.isEmpty())
-        } finally {
-            scope.cancelAndJoin()
         }
     }
 
@@ -532,22 +509,19 @@ class DoorstopRestoreTest {
         save(home, aIni) // Also exercises migration of the legacy single record.
         val away = root.resolve("A-away")
         Files.move(a, away)
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        try {
-            val launcher =
-                RealGameLauncher(home, scope, listOf("sh", "-c", "sleep 0.3"), detect = { false })
-            launcher.start(AppState(game = GameInfo(b.toString())), true)
-            assertEquals(2, DoorstopRestores(home).records().size)
-            assertFalse(a.exists())
-            withTimeout(5000) { launcher.running.first { !it } }
+        withFakeGame {
+            val launcher = RealGameLauncher(home, scope, command, detect = { false })
+            play(launcher, AppState(game = GameInfo(b.toString())), true) {
+                assertEquals(2, DoorstopRestores(home).records().size)
+                assertFalse(a.exists())
+            }
             assertContentEquals(bOriginal, bIni.readBytes())
             assertEquals(1, DoorstopRestores(home).records().size)
             Files.move(away, a)
-            awaitCondition { DoorstopRestores(home).records().isEmpty() }
+            poll()
+            assertTrue(DoorstopRestores(home).records().isEmpty())
             assertContentEquals(original, aIni.readBytes())
             assertContentEquals(bOriginal, bIni.readBytes())
-        } finally {
-            scope.cancelAndJoin()
         }
     }
 

@@ -7,7 +7,6 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.io.path.*
 import kotlin.test.*
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.first
 import nnomm.core.io.real.*
 import nnomm.core.model.*
 
@@ -18,7 +17,6 @@ class DoorstopRestoreNoticeTest {
         val original = "[General]\nenabled=true\ntarget_assembly=x\n".toByteArray()
         val home = Files.createTempDirectory("nnomm-notice-")
         val root = Files.createTempDirectory("nnomm-notice-")
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
             val a = root.resolve("A").createDirectories()
             val b = root.resolve("B").createDirectories()
@@ -38,32 +36,35 @@ class DoorstopRestoreNoticeTest {
                 )
             val notices = CopyOnWriteArrayList<String>()
             val lockB = AtomicBoolean(false)
-            val launcher =
-                RealGameLauncher(
-                    home,
-                    scope,
-                    listOf("sh", "-c", "sleep 0.3"),
-                    detect = { false },
-                    notice = { notices += it },
-                    writeDoorstop = { path, bytes ->
-                        if (path.parent == a || (path.parent == b && lockB.get()))
-                            throw FileSystemException(
-                                path.toString(),
-                                null,
-                                "used by another process",
-                            )
-                        Files.write(path, bytes)
-                    },
-                )
-            launcher.start(AppState(game = GameInfo(b.toString())), true)
-            lockB.set(true)
-            withTimeout(5000) { launcher.running.first { !it } }
-            withTimeout(10000) { while (notices.none { it.contains(b.toString()) }) delay(100) }
-            assertTrue(notices.any { it.contains(a.toString()) }, notices.toString())
-            lockB.set(false)
-            withTimeout(15000) { while (!bIni.readBytes().contentEquals(original)) delay(100) }
+            withFakeGame {
+                val launcher =
+                    RealGameLauncher(
+                        home,
+                        scope,
+                        command,
+                        detect = { false },
+                        notice = { notices += it },
+                        writeDoorstop = { path, bytes ->
+                            if (path.parent == a || (path.parent == b && lockB.get()))
+                                throw FileSystemException(
+                                    path.toString(),
+                                    null,
+                                    "used by another process",
+                                )
+                            Files.write(path, bytes)
+                        },
+                    )
+                assertTrue(notices.single().contains(a.toString()), notices.toString())
+                play(launcher, AppState(game = GameInfo(b.toString())), true) { lockB.set(true) }
+                assertEquals(2, notices.size)
+                assertTrue(notices.last().contains(b.toString()), notices.toString())
+                lockB.set(false)
+                poll()
+                assertContentEquals(original, bIni.readBytes())
+                assertTrue(DoorstopRestores(home).read(b).isEmpty())
+                assertTrue(DoorstopRestores(home).read(a).isNotEmpty())
+            }
         } finally {
-            scope.cancel()
             home.toFile().deleteRecursively()
             root.toFile().deleteRecursively()
         }

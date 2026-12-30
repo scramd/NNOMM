@@ -43,12 +43,26 @@ class RealIoTest {
 
     @Test
     fun pathsArePrivate() {
+        // On Windows "/test" gets the current drive, so compare absolute paths.
+        fun absolute(path: String) = Path.of(path).toAbsolutePath().normalize()
         assertEquals(
-            Path.of("/test/NNOMM"),
+            absolute("/test/NNOMM"),
             settingsHome(mapOf("XDG_CONFIG_HOME" to "/test"), "Linux", "/user"),
         )
         assertEquals(
-            Path.of("/override"),
+            absolute("/user/.config/NNOMM"),
+            settingsHome(mapOf("APPDATA" to "/wrong"), "Linux", "/user"),
+        )
+        assertEquals(
+            absolute("/test/NNOMM"),
+            settingsHome(
+                mapOf("APPDATA" to "/test", "XDG_CONFIG_HOME" to "/wrong"),
+                "Windows 11",
+                "/user",
+            ),
+        )
+        assertEquals(
+            absolute("/override"),
             settingsHome(
                 mapOf("NNOMM_HOME" to "/override", "APPDATA" to "/wrong"),
                 "Windows 11",
@@ -330,16 +344,13 @@ class RealIoTest {
         val ini = game.resolve("doorstop_config.ini")
         val original = "[General]\nenabled = true\n"
         ini.writeText(original)
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        try {
-            val launcher =
-                RealGameLauncher(home, scope, listOf("sh", "-c", "sleep 1"), detect = { false })
-            launcher.start(AppState(game = GameInfo(game.toString())), true)
-            assertTrue(ini.readText().contains("false"))
-            withTimeout(5000) { launcher.running.first { !it } }
+        withFakeGame {
+            val launcher = RealGameLauncher(home, scope, command, detect = { false })
+            play(launcher, AppState(game = GameInfo(game.toString())), true) {
+                assertEquals("[General]\nenabled = false\n", ini.readText())
+            }
             assertEquals(original, ini.readText())
-        } finally {
-            scope.cancel()
+            assertTrue(DoorstopRestores(home).records().isEmpty())
         }
     }
 
@@ -398,7 +409,10 @@ class RealIoTest {
                     zip.write(text.toByteArray())
                     zip.closeEntry()
                 }
-                put("modlist.nomm.json", """[{"id":"test","version":"1"},{"id":"dev.x.mapfocus","version":"0.2.0"},{"id":"Loose.dll"}]""")
+                put(
+                    "modlist.nomm.json",
+                    """[{"id":"test","version":"1"},{"id":"dev.x.mapfocus","version":"0.2.0"},{"id":"Loose.dll"}]""",
+                )
                 put("mods/NuclearMapFocus/NuclearMapFocus.dll", "dll")
                 put("mods/NuclearMapFocus/README.md", "readme")
                 put("mods/NuclearMapFocus/meta.json", """{"id":"dev.x.mapfocus"}""")
@@ -406,8 +420,18 @@ class RealIoTest {
             }
             packs.read(path).use { preview ->
                 val items = preview.pack.items
-                assertEquals(listOf("test"), items.filter { it.kind != PackKind.LOCAL }.map { it.id })
-                val names = items.filter { it.kind == PackKind.LOCAL }.map { bundledModName(java.nio.file.Path.of(preview.localFiles.getValue(it.id))) }
+                assertEquals(
+                    listOf("test"),
+                    items.filter { it.kind != PackKind.LOCAL }.map { it.id },
+                )
+                val names =
+                    items
+                        .filter { it.kind == PackKind.LOCAL }
+                        .map {
+                            bundledModName(
+                                java.nio.file.Path.of(preview.localFiles.getValue(it.id))
+                            )
+                        }
                 assertEquals(setOf("NuclearMapFocus", "Loose"), names.toSet())
             }
         } finally {
@@ -543,23 +567,22 @@ class RealIoTest {
                         }
                     }
                 )
-            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-            try {
-                val launcher =
-                    RealGameLauncher(home, scope, fakeCommand = listOf("true"), detect = { false })
-                launcher.start(
+            val ini = game.resolve("doorstop_config.ini")
+            val repaired = ini.readBytes()
+            withFakeGame {
+                val launcher = RealGameLauncher(home, scope, command, detect = { false })
+                play(
+                    launcher,
                     nnomm.core.demo.Demo.state().copy(game = folder.inspect(game.toString())),
                     true,
-                )
-                withTimeout(5000) {
-                    while (
-                        game.resolve("doorstop_config.ini").readText().contains("enabled = false")
-                    ) delay(10)
+                ) {
+                    assertTrue(
+                        Regex("(?m)^enabled *= *false").containsMatchIn(ini.readText()),
+                        "Play without mods did not turn the loader off",
+                    )
                 }
-            } finally {
-                // Restore has a NonCancellable cleanup; wait before Uninstall.
-                scope.coroutineContext[Job]!!.cancelAndJoin()
             }
+            assertContentEquals(repaired, ini.readBytes())
             val result = folder.removeLoader(game.toString())
             assertTrue(result.kept)
             // Repair keeps ownership of an existing player INI with the player.

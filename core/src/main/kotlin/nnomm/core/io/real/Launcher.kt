@@ -38,16 +38,19 @@ internal fun gameProcessRunning(): Boolean =
  * above also accepts any process that names NuclearOption.exe or NuclearOption.x86_64 as an
  * argument (an editor, a tool), which must never be killed.
  */
-private fun isGameToStop(p: ProcessHandle): Boolean {
-    val exe = p.info().command().orElse("").substringAfterLast('/').substringAfterLast('\\')
+internal fun isGameToStop(command: String?, arguments: List<String>?): Boolean {
+    val exe = command.orEmpty().substringAfterLast('/').substringAfterLast('\\')
     if (isGameExecutableName(exe)) return true
     return exe.startsWith("wine", true) &&
-        p.info().arguments().orElse(emptyArray()).firstOrNull()
+        arguments?.firstOrNull()
             ?.substringAfterLast('/')?.substringAfterLast('\\')
             ?.equals(WINDOWS_GAME_EXE, true) == true
 }
 
-private fun gameProcesses() = ProcessHandle.allProcesses().use { all -> all.filter(::isGameToStop).toList() }
+private fun isGameToStop(p: ProcessHandle): Boolean =
+    p.info().let { isGameToStop(it.command().orElse(null), it.arguments().orElse(null)?.asList()) }
+
+private fun gameProcesses() = ProcessHandle.allProcesses().use { all -> all.filter { isGameToStop(it) }.toList() }
 
 internal suspend fun stopGameProcesses(extra: ProcessHandle? = null, graceMs: Long = 10_000): Boolean =
     stopTargets((gameProcesses() + listOfNotNull(extra)).distinctBy { it.pid() }.filter { it.isAlive }, graceMs)

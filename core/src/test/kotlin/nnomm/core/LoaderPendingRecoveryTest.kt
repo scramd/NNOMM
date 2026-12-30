@@ -5,6 +5,7 @@ import java.util.zip.*
 import kotlin.io.path.*
 import kotlin.test.*
 import kotlinx.coroutines.*
+import kotlinx.serialization.json.JsonPrimitive
 import nnomm.core.io.*
 import nnomm.core.io.real.*
 
@@ -123,11 +124,8 @@ class LoaderPendingRecoveryTest {
         val before = gf.inspect(f.game.toString())
         assertTrue(before.loaderPresent && before.loaderComplete && before.loaderResumeAllowed)
         val txns = f.home.resolve("transactions").createDirectories()
-        txns
-            .resolve("probe.txn")
-            .writeText(
-                """{"changes":[],"commitPath":"${f.game.resolve("BepInEx/plugins/.probe-commit")}"}"""
-            )
+        val commitPath = JsonPrimitive(f.game.resolve("BepInEx/plugins/.probe-commit").toString())
+        txns.resolve("probe.txn").writeText("""{"changes":[],"commitPath":$commitPath}""")
         f.offline = true
         val info = gf.inspect(f.game.toString())
         assertTrue(info.loaderRecoveryPending)

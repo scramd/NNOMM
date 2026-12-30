@@ -6,7 +6,6 @@ import java.util.zip.*
 import kotlin.io.path.*
 import kotlin.test.*
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.first
 import kotlinx.serialization.builtins.*
 import nnomm.core.io.*
 import nnomm.core.io.real.*
@@ -66,27 +65,19 @@ class DoorstopSpecTest {
             val game = temp()
             game.resolve("NuclearOption.exe").writeText("")
             val ini = game.resolve("doorstop_config.ini").apply { writeBytes(original) }
-            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-            try {
-                val launcher =
-                    RealGameLauncher(
-                        home,
-                        scope,
-                        listOf("sh", "-c", "sleep 0.3"),
-                        detect = { false },
+            withFakeGame {
+                val launcher = RealGameLauncher(home, scope, command, detect = { false })
+                play(launcher, AppState(game = GameInfo(game.toString())), true) {
+                    assertFalse(ini.readBytes().contentEquals(original), name)
+                    val record = DoorstopRestores(home).read(game)
+                    assertContentEquals(
+                        original,
+                        Base64.getDecoder().decode(record.getValue("bytes")),
+                        name,
                     )
-                launcher.start(AppState(game = GameInfo(game.toString())), true)
-                assertFalse(ini.readBytes().contentEquals(original), name)
-                val record = DoorstopRestores(home).read(game)
-                assertContentEquals(
-                    original,
-                    Base64.getDecoder().decode(record.getValue("bytes")),
-                    name,
-                )
-                withTimeout(8000) { launcher.running.first { !it } }
+                }
                 assertContentEquals(original, ini.readBytes(), name)
-            } finally {
-                scope.cancel()
+                assertTrue(DoorstopRestores(home).read(game).isEmpty(), name)
             }
         }
     }

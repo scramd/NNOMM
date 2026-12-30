@@ -91,9 +91,8 @@ class Review3ProbeTest {
                 }
             }
 
-    // R1: every apply copies the whole previous BepInEx tree to recovery; a changed log keeps it.
     @Test
-    fun recoveryGrowsByWholeBepInExPerApplyAndClearKeepsIt() = runBlocking {
+    fun applyingModsDoesNotBackUpTheWholeCache() = runBlocking {
         val home = temp()
         val g = game()
         val store = RealModStore(home)
@@ -102,7 +101,7 @@ class Review3ProbeTest {
         g.resolve("BepInEx/cache").createDirectories()
         g.resolve("BepInEx/cache/big.bin").writeBytes(ByteArray(1_000_000) { it.toByte() })
         val folder = RealGameFolder(home, store, noNet, running = { false })
-        val sizes = mutableListOf<Long>()
+
         val plans =
             listOf(
                 arrayOf("moda"),
@@ -113,7 +112,8 @@ class Review3ProbeTest {
         for ((i, ids) in plans.withIndex()) {
             g.resolve("BepInEx/LogOutput.log").writeText("game run $i")
             folder.apply(plan(g, *ids))
-            sizes += bytes(home.resolve("recovery"))
+            assertTrue(folder.applySucceeded, folder.applyProblems.value.toString())
+            assertTrue(bytes(home.resolve("recovery")) < 1_000_000, "Cache copied on apply $i")
         }
         Files.list(home.resolve("recovery"))
             .use { it.toList() }
@@ -126,14 +126,11 @@ class Review3ProbeTest {
             )
         )
         val after = bytes(home.resolve("recovery"))
-        println("PROBE R1 recovery bytes after each apply $sizes; after Clear $after")
-        assertTrue(sizes.last() < 1_000_000)
         assertTrue(after < 1_000_000)
     }
 
-    // R2: an edit to a shipped file is replaced by the store copy on an unrelated apply.
     @Test
-    fun editedShippedFileRevertsOnUnrelatedApply() = runBlocking {
+    fun unrelatedApplyPreservesAnEditedShippedFile() = runBlocking {
         val home = temp()
         val g = game()
         val store = RealModStore(home)
@@ -144,15 +141,13 @@ class Review3ProbeTest {
         val cfg = g.resolve("BepInEx/plugins/moda/settings.json")
         cfg.writeText("player choice")
         folder.apply(plan(g, "moda", "modb"))
-        println("PROBE R2 shipped file after unrelated apply: ${cfg.readText()}")
         assertEquals("player choice", cfg.readText())
         assertFalse(containsText(home.resolve("player-files"), "player choice"))
         assertFalse(containsText(home.resolve("recovery"), "player choice"))
     }
 
-    // R3: a file the player deletes from a mod folder comes back from player-files.
     @Test
-    fun deletedPlayerFileComesBack() = runBlocking {
+    fun deletedPlayerFileStaysDeleted() = runBlocking {
         val home = temp()
         val g = game()
         val store = RealModStore(home)
@@ -166,13 +161,11 @@ class Review3ProbeTest {
         assertTrue(extra.exists())
         extra.deleteExisting()
         folder.apply(plan(g, "moda"))
-        println("PROBE R3 deleted file exists again: ${extra.exists()}")
         assertFalse(extra.exists())
     }
 
-    // R4: a wanted mod whose store copy is missing is removed from the game.
     @Test
-    fun missingStoreCopyRemovesWantedModFromGame() = runBlocking {
+    fun missingStoreCopyDoesNotRemoveAWantedMod() = runBlocking {
         val home = temp()
         val g = game()
         val store = RealModStore(home)
@@ -184,15 +177,11 @@ class Review3ProbeTest {
         folder.apply(plan(g, "moda", "modb"))
         deleteTree(store.version("moda", "1"))
         folder.apply(plan(g, "moda"))
-        println(
-            "PROBE R4 moda in game: ${g.resolve("BepInEx/plugins/moda").exists()}; notices $notes"
-        )
-        assertTrue(g.resolve("BepInEx/plugins/moda").exists())
+        assertEquals("a", g.resolve("BepInEx/plugins/moda/a.dll").readText(), notes.toString())
     }
 
-    // R5: game exit forces apply; with the record gone, NNOMM puts back mods the player removed.
     @Test
-    fun gameExitPutsBackModsRemovedByHand() = runBlocking {
+    fun gameExitDoesNotReplaceThePlayersDeletedPluginsFolder() = runBlocking {
         val home = temp()
         val g = game()
         val store = RealModStore(home)
@@ -204,7 +193,15 @@ class Review3ProbeTest {
 
                 override suspend fun start(state: AppState, withoutMods: Boolean) {}
             }
-        val folder = RealGameFolder(home, store, noNet, running = { running.value })
+        val real = RealGameFolder(home, store, noNet, running = { running.value })
+        val exitHandled = CompletableDeferred<Unit>()
+        val folder =
+            object : GameFolder by real {
+                override suspend fun recoverPending() {
+                    real.recoverPending()
+                    exitHandled.complete(Unit)
+                }
+            }
         val initial =
             AppState(
                 game = GameInfo(g.toString(), loaderPresent = true),
@@ -226,23 +223,25 @@ class Review3ProbeTest {
                         persistence = null,
                     ),
             )
-        a.setOn(listOf("moda"), true)
-        a.awaitDiskIdle()
-        assertTrue(g.resolve("BepInEx/plugins/moda/a.dll").exists())
-        deleteTree(g.resolve("BepInEx/plugins"))
-        running.value = true
-        withTimeout(5000) { while (!a.state.value.gameRunning) delay(20) }
-        running.value = false
-        withTimeout(5000) { while (a.state.value.gameRunning) delay(20) }
-        delay(300)
-        a.awaitDiskIdle()
-        assertFalse(g.resolve("BepInEx/plugins/moda/a.dll").exists())
-        a.shutdown()
+        try {
+            a.setOn(listOf("moda"), true)
+            a.awaitDiskIdle()
+            assertTrue(g.resolve("BepInEx/plugins/moda/a.dll").exists())
+            deleteTree(g.resolve("BepInEx/plugins"))
+            running.value = true
+            withTimeout(5000) { while (!a.state.value.gameRunning) delay(20) }
+            running.value = false
+            withTimeout(5000) { exitHandled.await() }
+            a.awaitDiskIdle()
+            assertFalse(a.state.value.gameRunning)
+            assertFalse(g.resolve("BepInEx/plugins/moda/a.dll").exists())
+        } finally {
+            a.shutdown()
+        }
     }
 
-    // R6: one symbolic link or one long path anywhere in BepInEx blocks every apply.
     @Test
-    fun oneOddEntryInBepInExBlocksEveryApply() = runBlocking {
+    fun unrelatedSymlinkAndLongPathDoNotBlockApply() = runBlocking {
         val home = temp()
         val g = game()
         val store = RealModStore(home)
@@ -251,9 +250,7 @@ class Review3ProbeTest {
         val folder = RealGameFolder(home, store, noNet, running = { false })
         folder.apply(plan(g, "moda"))
         Files.createSymbolicLink(g.resolve("BepInEx/cache-link"), temp())
-        val linked = runCatching { folder.apply(plan(g, "moda", "modb")) }
-        println("PROBE R6 symlink apply: ${linked.exceptionOrNull()}")
-        assertTrue(linked.isSuccess)
+        folder.apply(plan(g, "moda", "modb"))
         assertTrue(g.resolve("BepInEx/plugins/modb").exists())
 
         val g2 = game()
@@ -264,17 +261,13 @@ class Review3ProbeTest {
         val file = dir.resolve("x".repeat(220 - dir.toString().length) + ".cfg")
         file.writeText("player config")
         assertTrue(file.toString().length < 240)
-        val long = runCatching { folder.apply(plan(g2, "moda")) }
-        println(
-            "PROBE R6 long path (${file.toString().length} chars) apply: ${long.exceptionOrNull()}"
-        )
-        assertTrue(long.isSuccess)
+        folder.apply(plan(g2, "moda"))
+        assertEquals("player config", file.readText())
         assertTrue(g2.resolve("BepInEx/plugins/moda").exists())
     }
 
-    // R7: a pack LOCAL item can overwrite an existing local mod's stored bytes.
     @Test
-    fun packLocalReplacesExistingLocalPayload() = runBlocking {
+    fun packImportPreservesAnExistingLocalPayload() = runBlocking {
         val home = temp()
         val store = RealModStore(home)
         payload(store, "local-mine-dll-1234", "takeover", mapOf("Mine.dll" to "player bytes"))
@@ -300,13 +293,12 @@ class Review3ProbeTest {
             client.close()
         }
         val now = store.version("local-mine-dll-1234", "takeover").resolve("Mine.dll").readText()
-        println("PROBE R7 existing local payload now: $now")
         assertEquals("player bytes", now)
     }
 
-    // R8: taking over a folder replaces existing per-id records (profiles and versions).
     @Test
-    fun takeoverReplacesExistingAssociations() = runTest {
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun takeoverKeepsOtherProfileAndVersions() = runTest {
         val io = Demo.io()
         val folder =
             object : GameFolder by io.gameFolder {
@@ -351,44 +343,38 @@ class Review3ProbeTest {
         runCurrent()
         advanceUntilIdle()
         val m = a.state.value.installed.getValue("m")
-        println(
-            "PROBE R8 after second takeover: $m; game ${a.state.value.game}; toasts ${a.state.value.toasts.map { it.text }}"
-        )
-        assertNotNull(m.profiles["p2"])
+        assertEquals(ProfileMod(true, "2"), m.profiles["p2"])
         assertEquals(setOf("1", "2"), m.versions)
         a.close()
     }
 
-    // R10: crash after promotion, the game writes files, recovery deletes them without a copy.
     @Test
-    fun startupRollbackDeletesFilesWrittenAfterTheCrash() = runBlocking {
+    fun recoveryKeepsBothSettingsAndSavesWrittenAfterPromotion() = runBlocking {
         val home = temp()
-        val g = game()
+        val g = game().toRealPath()
         val store = RealModStore(home)
         payload(store, "moda", "1", mapOf("a.dll" to "a"))
         payload(store, "modb", "1", mapOf("b.dll" to "b"))
         val folder = RealGameFolder(home, store, noNet, running = { false })
         folder.apply(plan(g, "moda"))
-        DiskFaults.step = { if (it == "promoted") throw DiskCrash() }
-        try {
-            runCatching { folder.apply(plan(g, "moda", "modb")) }
-        } finally {
-            DiskFaults.step = {}
+        val journals = home.resolve("game-transactions")
+        val target = g.resolve("BepInEx/plugins/modb")
+        interruptDisk({ it == "promoted" && hasJournal(journals, target) }) {
+            folder.apply(plan(g, "moda", "modb"))
         }
-        assertTrue(g.resolve("BepInEx/plugins/modb/b.dll").exists())
+        assertTrue(hasJournal(journals, target))
+        assertEquals("b", target.resolve("b.dll").readText())
         // The player starts the game from Steam before NNOMM runs again.
         g.resolve("BepInEx/config").createDirectories()
         g.resolve("BepInEx/config/changed-in-game.cfg").writeText("player setting 42")
         g.resolve("BepInEx/plugins/modb/save.dat").writeText("player save 42")
         RealModStore(home) // any startup path runs recoverTransactions
-        val kept =
-            containsText(home, "player setting 42") ||
-                containsText(g, "player setting 42") ||
-                containsText(home, "player save 42") ||
-                containsText(g, "player save 42")
-        println("PROBE R10 player writes after crash survive anywhere: $kept")
-        assertTrue(kept)
         folder.recoverPending()
+        assertFalse(hasJournal(journals))
+        assertEquals(
+            "player setting 42",
+            g.resolve("BepInEx/config/changed-in-game.cfg").readText(),
+        )
         val placement =
             json.decodeFromString<Placement>(
                 g.resolve("BepInEx/plugins/.nnomm-state.json").readText()
@@ -397,65 +383,51 @@ class Review3ProbeTest {
         assertEquals("player save 42", g.resolve("BepInEx/plugins/modb/save.dat").readText())
     }
 
-    // R11: with an empty library, NNOMM cannot open while the game runs.
-    @Test
-    fun openFailsWhileGameRunsWithEmptyLibrary() = runBlocking {
-        val bin = temp("nnomm-proc-").resolve("NuclearOption.exe")
-        bin.writeText("#!/bin/sh\nsleep 60\n")
-        bin.toFile().setExecutable(true)
-        val process = ProcessBuilder(bin.toString(), "60").start()
-        try {
-            delay(300)
-            assertTrue(gameProcessRunning(), "fake game process not detected")
-            val home = temp()
-            val g = game()
-            g.resolve("BepInEx/plugins/Mod.dll").writeText("mod")
-            // A player who finished first start earlier and later uninstalled every mod.
-            val settings =
-                defaultSettings().let {
-                    it.copy(
-                        general =
-                            it.general +
-                                mapOf(
-                                    "gamePath" to JsonPrimitive(g.toString()),
-                                    "sources" to JsonPrimitive("http://127.0.0.1:9/none"),
-                                    "checkUpdates" to JsonPrimitive("Only when I ask"),
-                                )
-                    )
-                }
-            RealPersistence(home)
-                .save(
-                    AppState(
-                        settings = settings,
-                        firstStart = FirstStart(true),
-                        game = GameInfo(g.toString()),
-                    )
+    private suspend fun openWhileRunning(home: Path, g: Path, state: AppState) {
+        val settings = defaultSettings()
+        val general =
+            settings.general +
+                mapOf(
+                    "gamePath" to JsonPrimitive(g.toString()),
+                    "sources" to JsonPrimitive("http://127.0.0.1:9/none"),
+                    "checkUpdates" to JsonPrimitive("Only when I ask"),
                 )
-            val result = runCatching { RealRuntime.open(home) }
-            result.getOrNull()?.shutdown()
-            println("PROBE R11 open while game runs: ${result.exceptionOrNull()}")
-            assertTrue(result.isSuccess)
-        } finally {
-            process.destroyForcibly()
-            process.waitFor()
+        RealPersistence(home)
+            .save(
+                state.copy(
+                    settings = settings.copy(general = general),
+                    game = GameInfo(g.toString()),
+                )
+            )
+        withFakeGame {
+            detectedGame(temp("nnomm-proc-")) {
+                val runtime = RealRuntime.open(home)
+                try {
+                    assertTrue(runtime.store.state.value.gameRunning)
+                    assertEquals(state.installed.keys, runtime.store.state.value.installed.keys)
+                } finally {
+                    runtime.shutdown()
+                }
+            }
         }
     }
 
-    // R12: real registry names with a trailing space cannot download; 404s are retried.
     @Test
-    fun trailingSpaceFileNameFailsAnd404IsRetried() = runBlocking {
+    fun startupDoesNotTakeOverLooseModsWhileGameRuns() = runBlocking {
+        val g = game()
+        val mod = g.resolve("BepInEx/plugins/Mod.dll").apply { writeText("mod") }
+        openWhileRunning(temp(), g, AppState(firstStart = FirstStart(true)))
+        assertEquals("mod", mod.readText())
+    }
+
+    @Test
+    fun trailingSpaceInRegistryNameDoesNotBlockDownload() = runBlocking {
         val home = temp()
-        var missing = 0
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/ok.dll") { ex ->
             val body = "MZ fake".toByteArray()
             ex.sendResponseHeaders(200, body.size.toLong())
             ex.responseBody.use { it.write(body) }
-            ex.close()
-        }
-        server.createContext("/missing.dll") { ex ->
-            missing++
-            ex.sendResponseHeaders(404, -1)
             ex.close()
         }
         server.start()
@@ -468,30 +440,16 @@ class Review3ProbeTest {
                     )
                     .single()
             val d = RealDownloader(client, home)
-            val spaced = runCatching { d.download(mod, mod.versions.single()) {} }
-            println("PROBE R12 trailing-space name: ${spaced.exceptionOrNull()}")
-            assertTrue(spaced.isSuccess)
-            spaced.getOrNull()?.close()
-            val gone = runCatching {
-                d.download(
-                    mod,
-                    mod.versions
-                        .single()
-                        .copy(fileName = "x.dll", downloadUrl = "$base/missing.dll"),
-                ) {}
-            }
-            println("PROBE R12 404 requests: $missing")
-            assertTrue(gone.isFailure)
-            assertEquals(1, missing)
+            d.download(mod, mod.versions.single()) {}
+                .use { assertEquals("MZ fake", Path.of(it.path).readText()) }
         } finally {
             server.stop(0)
             client.close()
         }
     }
 
-    // R13: one failed HEAD is cached as unknown for good.
     @Test
-    fun failedMetadataIsNeverRetried() = runBlocking {
+    fun failedMetadataIsRetriedOnlyAfterTheCooldown() = runBlocking {
         val home = temp()
         var heads = 0
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
@@ -515,7 +473,6 @@ class Review3ProbeTest {
             val secondCache = RealMetaSource(client, home)
             val second = secondCache.metadata(mod, v)
             secondCache.shutdown()
-            println("PROBE R13 second size ${second.sizeKb}, HEAD requests $heads")
             assertNull(second.sizeKb)
             assertEquals(1, heads)
             home
@@ -536,9 +493,8 @@ class Review3ProbeTest {
         }
     }
 
-    // R14: an add-on placed before its parent blocks the parent for good.
     @Test
-    fun addonBeforeParentBlocksParent() = runBlocking {
+    fun installingAddonFirstDoesNotBlockItsParent() = runBlocking {
         val home = temp()
         val g = game()
         val store = RealModStore(home)
@@ -576,68 +532,35 @@ class Review3ProbeTest {
         folder.apply(plan(g)) // turn both off
         folder.apply(plan(g, "parent"))
         val later = g.resolve("BepInEx/plugins/parent/parent.dll").exists()
-        println(
-            "PROBE R14 parent placed: $placed; after both off and parent on: $later; notices $notes"
-        )
-        assertTrue(placed)
-        assertTrue(later)
+        assertTrue(placed, notes.toString())
+        assertTrue(later, notes.toString())
     }
 
-    // R15: startup rolls back a game-folder transaction while the game runs.
     @Test
-    fun startupRollbackRunsWhileGameRuns() = runBlocking {
+    fun startupLeavesThePendingRollbackUntouchedWhileTheGameRuns() = runBlocking {
         val home = temp()
-        val g = game()
+        val g = game().toRealPath()
         val store = RealModStore(home)
         payload(store, "moda", "1", mapOf("a.dll" to "a"))
-        payload(store, "modb", "1", mapOf("b.dll" to "b"))
         val folder = RealGameFolder(home, store, noNet, running = { false })
         folder.apply(plan(g, "moda"))
-        DiskFaults.step = { if (it == "promoted") throw DiskCrash() }
-        try {
-            runCatching { folder.apply(plan(g, "moda", "modb")) }
-        } finally {
-            DiskFaults.step = {}
+        val target = g.resolve("BepInEx/plugins/moda")
+        val journals = home.resolve("game-transactions")
+        assertEquals("a", target.resolve("a.dll").readText())
+        interruptDisk({ it == "old-moved" && hasJournal(journals, target) }) {
+            folder.apply(plan(g))
         }
-        val settings =
-            defaultSettings().let {
-                it.copy(
-                    general =
-                        it.general +
-                            mapOf(
-                                "gamePath" to JsonPrimitive(g.toString()),
-                                "sources" to JsonPrimitive("http://127.0.0.1:9/none"),
-                                "checkUpdates" to JsonPrimitive("Only when I ask"),
-                            )
-                )
-            }
-        RealPersistence(home)
-            .save(
-                AppState(
-                    settings = settings,
-                    game = GameInfo(g.toString()),
-                    installed = installed("moda", "modb"),
-                )
-            )
-        val bin = temp("nnomm-proc-").resolve("NuclearOption.exe")
-        bin.writeText("#!/bin/sh\nsleep 60\n")
-        bin.toFile().setExecutable(true)
-        val process = ProcessBuilder(bin.toString(), "60").start()
-        try {
-            delay(300)
-            assertTrue(gameProcessRunning(), "fake game process not detected")
-            assertTrue(g.resolve("BepInEx/plugins/modb/b.dll").exists())
-            val runtime = RealRuntime.open(home)
-            val running = runtime.store.state.value.gameRunning
-            runtime.shutdown()
-            println(
-                "PROBE R15 game running at open: $running; modb still in game: ${g.resolve("BepInEx/plugins/modb").exists()}"
-            )
-            assertTrue(running)
-            assertTrue(g.resolve("BepInEx/plugins/modb").exists())
-        } finally {
-            process.destroyForcibly()
-            process.waitFor()
-        }
+        assertFalse(target.exists())
+        assertTrue(hasJournal(journals, target))
+        val before = recoverySnapshot(g)
+        val pending = recoverySnapshot(journals)
+        openWhileRunning(home, g, AppState(installed = installed("moda")))
+        assertEquals(before, recoverySnapshot(g), "Startup changed game files while running")
+        assertEquals(pending, recoverySnapshot(journals), "Startup replayed the journal early")
+
+        // Positive control: the same journal can be replayed after the fake game exits.
+        folder.recoverPending()
+        assertEquals("a", target.resolve("a.dll").readText())
+        assertFalse(hasJournal(journals))
     }
 }

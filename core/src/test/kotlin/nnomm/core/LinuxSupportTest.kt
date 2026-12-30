@@ -9,10 +9,6 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.io.path.*
 import kotlin.test.*
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonPrimitive
 import nnomm.core.io.DownloadedFile
@@ -168,7 +164,6 @@ class LinuxSupportTest {
     @Test
     fun nativeLinuxLoaderInstallRepairRemoveAndVanillaLaunch() = runBlocking {
         val root = Files.createTempDirectory("nnomm-linux-loader-")
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
             val home = root.resolve("home").createDirectories()
             val game = root.resolve("game").createDirectories()
@@ -240,37 +235,12 @@ class LinuxSupportTest {
 
             // Vanilla launch disables run_bepinex.sh during run and restores original bytes after.
             val originalScript = scriptPath.readBytes()
-            var seenDisabled = false
-            val launcher =
-                RealGameLauncher(
-                    home,
-                    scope,
-                    fakeCommand =
-                        if (System.getProperty("os.name").startsWith("Windows", true))
-                            listOf("cmd.exe", "/c", "exit", "0")
-                        else listOf("/bin/sh", "-c", "exit 0"),
-                    detect = { false },
-                    writeDoorstop = { path, bytes ->
-                        if (String(bytes, RunBepInExScript.charset).contains("enabled=\"0\""))
-                            seenDisabled = true
-                        Files.write(path, bytes)
-                    },
-                )
-            launcher.start(AppState(game = afterInstall), withoutMods = true)
-            // Wait for background watcher to finish and restore.
-            val deadline = System.currentTimeMillis() + 5_000
-            while (launcher.running.value && System.currentTimeMillis() < deadline) {
-                Thread.sleep(50)
+            withFakeGame {
+                val launcher = RealGameLauncher(home, scope, command, detect = { false })
+                play(launcher, AppState(game = afterInstall), withoutMods = true) {
+                    assertTrue(RunBepInExScript.read(scriptPath.readBytes()).explicitlyDisabled)
+                }
             }
-            // Wait briefly for restore to complete after running flips false.
-            val restoreDeadline = System.currentTimeMillis() + 5_000
-            while (
-                !scriptPath.readBytes().contentEquals(originalScript) &&
-                    System.currentTimeMillis() < restoreDeadline
-            ) {
-                Thread.sleep(50)
-            }
-            assertTrue(seenDisabled, "Expected run_bepinex.sh to be disabled for vanilla launch")
             assertContentEquals(originalScript, scriptPath.readBytes())
 
             // Clean removal removes Linux loader files.
@@ -319,7 +289,6 @@ class LinuxSupportTest {
             assertTrue(switchedGame.resolve("run_bepinex.sh").isRegularFile())
             assertTrue(folder.inspect(switchedGame.toString()).loaderComplete)
         } finally {
-            scope.cancel()
             root.toFile().deleteRecursively()
         }
     }

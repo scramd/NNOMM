@@ -313,7 +313,7 @@ class ReviewProbeTest {
     fun configTransitionRollsBackWithPlugins() = runBlocking {
         for (point in listOf("prepared", "old-moved", "promoted")) {
             val home = temp()
-            val game = game()
+            val game = game().toRealPath()
             val store = RealModStore(home)
             payload(store, home)
             val config = game.resolve("BepInEx/config").createDirectories().resolve("mod.cfg")
@@ -327,28 +327,13 @@ class ReviewProbeTest {
             folder.apply(state(game), "default")
             // Snapshot replacement is itself a transaction; inject in the final game-tree
             // transaction.
-            DiskFaults.step = { step ->
-                val journals = home.resolve("game-transactions")
-                val configSwap =
-                    journals.isDirectory() &&
-                        Files.list(journals).use { paths ->
-                            paths.anyMatch {
-                                it.name.endsWith(".txn") &&
-                                    it.readText().contains("\"target\": \"${config.parent}\"")
-                            }
-                        }
-                if (configSwap && step == point) throw DiskCrash()
+            val journals = home.resolve("game-transactions")
+            interruptDisk({ it == point && hasJournal(journals, config.parent) }) {
+                folder.apply(GamePlan(game.toString(), "b", mapOf("m" to "1"), true, setOf("m")))
             }
-            try {
-                assertFails {
-                    folder.apply(
-                        GamePlan(game.toString(), "b", mapOf("m" to "1"), true, setOf("m"))
-                    )
-                }
-            } finally {
-                DiskFaults.step = {}
-            }
+            assertTrue(hasJournal(journals, config.parent), point)
             folder.recoverPending()
+            assertFalse(hasJournal(journals), point)
             assertEquals(if (point == "promoted") "profile-b" else "shared", config.readText())
         }
     }
@@ -360,19 +345,21 @@ class ReviewProbeTest {
         val ini = game.resolve("doorstop_config.ini")
         val original = "enabled=true\n"
         ini.writeText(original)
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val launcher =
-            RealGameLauncher(home, scope, listOf("sh", "-c", "sleep 2"), detect = { false })
-        launcher.start(AppState(game = GameInfo(game.toString())), true)
-        scope.cancel()
-        delay(100)
-        assertEquals("[General]\nenabled = false\n" + original, ini.readText())
+        withFakeGame {
+            val launcher = RealGameLauncher(home, scope, command, detect = { false })
+            play(launcher, AppState(game = GameInfo(game.toString())), true) {
+                scope.coroutineContext.job.cancelAndJoin()
+                assertEquals("[General]\nenabled = false\n" + original, ini.readText())
+                assertTrue(DoorstopRestores(home).read(game).isNotEmpty())
+            }
+        }
         val next = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
             RealGameLauncher(home, next, detect = { false })
             assertEquals(original, ini.readText())
+            assertTrue(DoorstopRestores(home).read(game).isEmpty())
         } finally {
-            next.cancel()
+            next.coroutineContext.job.cancelAndJoin()
         }
     }
 

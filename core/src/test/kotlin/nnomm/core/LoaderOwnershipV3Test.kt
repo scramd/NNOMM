@@ -250,64 +250,58 @@ class LoaderOwnershipV3Test {
     // then NNOMM starts (or the player uses Repair as instructed) before the restore succeeds.
     @Test
     fun probeA_failedVanillaRestoreThenOwnership() = runBlocking {
-        for (via in listOf("startup", "repair", "install")) {
+        for (via in listOf("startup", "repair", "install", "uninstall")) {
             val f = fixture(false, null)
             f.folder.installLoader(f.game.toString())
             val ini = f.game.resolve("doorstop_config.ini")
             val placed = ini.readBytes()
             assertTrue("doorstop_config.ini" in hashes(f)!!.hashes)
             val blocked = java.util.concurrent.atomic.AtomicBoolean(false)
-            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-            val launcher =
-                RealGameLauncher(
-                    f.home,
-                    scope,
-                    listOf("sh", "-c", "sleep 0.3"),
-                    detect = { false },
-                    notice = { f.notices += it },
-                    writeDoorstop = { p, b ->
-                        if (blocked.get()) throw AccessDeniedException(p.toString())
-                        Files.write(p, b)
-                    },
-                )
-            launcher.start(AppState(game = GameInfo(f.game.toString())), true)
-            blocked.set(true)
-            withTimeout(5000) { while (launcher.running.value) delay(25) }
-            delay(200)
-            scope.cancel()
-            val pendingRestore = DoorstopRestores(f.home).records().isNotEmpty()
-            assertTrue(pendingRestore)
-            assertFalse(ini.readBytes().contentEquals(placed))
-            println(
-                "PROBEA[$via] after Play without mods: restorePending=$pendingRestore iniDisabled=${!ini.readBytes().contentEquals(placed)}"
-            )
-            val op = runCatching {
-                when (via) {
-                    "startup" -> restart(f).folder.recoverPending()
-                    "repair" -> f.folder.repairLoader(f.game.toString())
-                    else -> f.folder.removeLoader(f.game.toString()).let {}
+            val refused = java.util.concurrent.atomic.AtomicInteger()
+            withFakeGame {
+                val launcher =
+                    RealGameLauncher(
+                        f.home,
+                        scope,
+                        command,
+                        detect = { false },
+                        notice = { f.notices += it },
+                        writeDoorstop = { p, b ->
+                            if (blocked.get()) {
+                                refused.incrementAndGet()
+                                throw AccessDeniedException(p.toString())
+                            }
+                            Files.write(p, b)
+                        },
+                    )
+                play(launcher, AppState(game = GameInfo(f.game.toString())), true) {
+                    blocked.set(true)
                 }
             }
-            println(
-                "PROBEA[$via] op=${op.exceptionOrNull()} owned=${hashes(f)?.hashes?.keys} relinquished=${hashes(f)?.relinquished}"
-            )
-            assertTrue("doorstop_config.ini" in hashes(f)!!.hashes)
-            assertTrue("doorstop_config.ini" !in hashes(f)!!.relinquished)
-            // Restore succeeds later (next NNOMM start or the 3 s poll).
-            val scope2 = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-            RealGameLauncher(f.home, scope2, detect = { false })
-            scope2.cancel()
-            println(
-                "PROBEA[$via] after restore: iniIsNnommBytes=${ini.readBytes().contentEquals(placed)} restorePending=${DoorstopRestores(f.home).records().isNotEmpty()}"
-            )
-            assertContentEquals(placed, ini.readBytes())
+            assertTrue(refused.get() > 0, "$via: the restore was never refused")
+            assertTrue(DoorstopRestores(f.home).records().isNotEmpty(), via)
+            val disabled = ini.readBytes()
+            assertTrue(DoorstopIni.read(disabled).explicitlyDisabled, via)
+            when (via) {
+                "startup" -> restart(f).folder.recoverPending()
+                "repair" -> f.folder.repairLoader(f.game.toString())
+                "install" -> f.folder.installLoader(f.game.toString())
+                // Uninstall removes the rest, but cannot finish while the INI waits.
+                else ->
+                    assertFailsWith<AccessDeniedException> {
+                        f.folder.removeLoader(f.game.toString())
+                    }
+            }
+            assertContentEquals(disabled, ini.readBytes(), via)
+            assertTrue("doorstop_config.ini" in hashes(f)!!.hashes, via)
+            assertTrue("doorstop_config.ini" !in hashes(f)!!.relinquished, via)
+            // The restore succeeds at the next NNOMM start.
+            withFakeGame { RealGameLauncher(f.home, scope, command, detect = { false }) }
+            assertContentEquals(placed, ini.readBytes(), via)
+            assertTrue(DoorstopRestores(f.home).records().isEmpty(), via)
             restart(f).folder.recoverPending()
-            val removal = runCatching { f.folder.removeLoader(f.game.toString()) }
-            assertTrue(removal.isSuccess)
-            assertFalse(ini.exists())
-            println(
-                "PROBEA[$via] Uninstall=${removal.getOrNull() ?: removal.exceptionOrNull()} left=${snapshot(f.game).keys.sorted()} iniLeftIsNnommBytes=${ini.exists() && ini.readBytes().contentEquals(placed)}"
-            )
+            f.folder.removeLoader(f.game.toString())
+            assertTrue(data.keys.none { f.game.resolve(it).exists() }, via)
         }
     }
 
@@ -324,14 +318,13 @@ class LoaderOwnershipV3Test {
             if (it == "old-moved" && last?.fileName?.toString() == "BepInEx.dll") throw Crash()
         }
         try {
-            f.folder.repairLoader(f.game.toString())
-            println("PROBEC no crash")
-        } catch (_: Crash) {} finally {
+            assertFailsWith<Crash> { f.folder.repairLoader(f.game.toString()) }
+        } finally {
             DiskFaults.step = {}
             DiskFaults.beforeMove = {}
         }
         val core = f.game.resolve("BepInEx/core")
-        println("PROBEC after crash dll exists=${core.resolve("BepInEx.dll").exists()}")
+        assertFalse(core.resolve("BepInEx.dll").exists(), "The crash must leave the file moved")
         val held = core.resolveSibling("held-core")
         Files.move(core, held)
         core.writeText("blocked parent")
@@ -343,19 +336,11 @@ class LoaderOwnershipV3Test {
         }
         assertTrue(f.folder.recoveryPending)
         assertEquals(owned0, hashes(f)!!.hashes)
-        println(
-            "PROBEC after failed recovery: notices=${f.notices} owned=${hashes(f)?.hashes?.keys} relinquished=${hashes(f)?.relinquished}"
-        )
         restart(f).folder.recoverPending()
-        println(
-            "PROBEC after access restored: dllPresent=${core.resolve("BepInEx.dll").exists()} dllIsNnommBytes=${core.resolve("BepInEx.dll").exists() && digest(core.resolve("BepInEx.dll")) == owned0["BepInEx/core/BepInEx.dll"]} owned=${hashes(f)?.hashes?.keys}"
-        )
-        val removal = runCatching { f.folder.removeLoader(f.game.toString()) }
-        assertTrue(removal.isSuccess)
+        assertFalse(f.folder.recoveryPending)
+        assertEquals(owned0["BepInEx/core/BepInEx.dll"], digest(core.resolve("BepInEx.dll")))
+        f.folder.removeLoader(f.game.toString())
         assertTrue(data.keys.none { f.game.resolve(it).exists() })
-        println(
-            "PROBEC Uninstall=${removal.getOrNull() ?: removal.exceptionOrNull()} left=${snapshot(f.game).keys.sorted()}"
-        )
     }
 
     private fun journals(f: F) =

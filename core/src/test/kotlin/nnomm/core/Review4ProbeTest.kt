@@ -18,18 +18,21 @@ import nnomm.core.store.AppStore
 class Review4ProbeTest {
     private val roots = mutableListOf<Path>()
     private val base =
-        Path.of(System.getProperty("user.home"), "nnomm-sandbox/review4/tmp").also {
-            it.createDirectories()
-        }
+        Path.of(System.getProperty("user.home"), "nnomm-sandbox/review4/tmp")
+            .createDirectories()
+            .toRealPath()
 
     private fun temp(p: String = "r4-") = Files.createTempDirectory(base, p).also { roots.add(it) }
 
-    private fun shm(p: String = "r4-") =
-        Files.createTempDirectory(Path.of("/dev/shm"), p).also { roots.add(it) }
+    private fun otherVolume() =
+        Files.createTempDirectory(requireOtherVolume(base), "r4-").toRealPath().also {
+            roots.add(it)
+        }
 
     @AfterTest
     fun cleanup() {
         DiskFaults.step = {}
+        DiskFaults.beforeMove = {}
         roots.asReversed().forEach { root ->
             if (root.exists())
                 Files.walk(root).use { files ->
@@ -83,80 +86,87 @@ class Review4ProbeTest {
     private fun record(g: Path) =
         json.decodeFromString<Placement>(g.resolve("BepInEx/plugins/.nnomm-state.json").readText())
 
-    private fun hasJournal(dir: Path, text: String? = null) =
-        dir.isDirectory() &&
-            Files.list(dir).use { s ->
-                s.anyMatch {
-                    it.name.endsWith(".txn") && (text == null || it.readText().contains(text))
-                }
-            }
-
     // N1: home and game on different file systems (AppData on C:, Steam library on D:).
     @Test
     fun crossDeviceCrashRecoveryMustComplete() = runBlocking {
-        val home = shm()
+        val home = otherVolume()
         val g = game()
         val store = RealModStore(home)
         payload(store, "moda", "1", mapOf("a.dll" to "a"))
         payload(store, "modb", "1", mapOf("b.dll" to "b"))
         val f = RealGameFolder(home, store, noNet, running = { false })
         f.apply(plan(g, "default", false, "moda"))
-        DiskFaults.step = {
-            if (it == "promoted" && hasJournal(home.resolve("game-transactions"))) throw DiskCrash()
+        val moda = g.resolve("BepInEx/plugins/moda")
+        assertTrue(moda.exists())
+        val journals = home.resolve("game-transactions")
+        interruptDisk({ it == "promoted" && hasJournal(journals, moda) }) {
+            f.apply(plan(g, "default", false))
         }
-        try {
-            runCatching { f.apply(plan(g, "default", false)) }
-        } finally {
-            DiskFaults.step = {}
-        }
-        val f2 = RealGameFolder(home, RealModStore(home), noNet, running = { false })
-        val rec = runCatching { f2.recoverPending() }
-        val next = runCatching { f2.apply(plan(g, "default", false, "modb")) }
-        println(
-            "PROBE N1 recover: ${rec.exceptionOrNull()}; next apply: ${next.exceptionOrNull()}; modb placed ${g.resolve("BepInEx/plugins/modb").exists()}; journal left ${hasJournal(home.resolve("game-transactions"))}"
-        )
-        assertTrue(rec.isSuccess, "cross-device recovery failed")
-        assertTrue(next.isSuccess && g.resolve("BepInEx/plugins/modb").exists())
+        assertTrue(hasJournal(journals, moda), "The crash must leave its journal")
+        val notes = mutableListOf<String>()
+        val f2 =
+            RealGameFolder(
+                home,
+                RealModStore(home),
+                noNet,
+                running = { false },
+                notice = { notes += it },
+            )
+        // Recovery reports a failure as a notice, not as an exception, so check its result.
+        f2.recoverPending()
+        assertFalse(f2.recoveryPending, "Cross-device recovery did not finish: $notes")
+        assertFalse(moda.exists())
+        assertTrue(record(g).entries.isEmpty())
+        assertTrue(containsText(g.resolve(".nnomm/recovery"), "a"), "The removed copy is lost")
+        f2.apply(plan(g, "default", false, "modb"))
+        assertEquals("b", g.resolve("BepInEx/plugins/modb/b.dll").readText())
+        assertEquals(setOf("modb"), record(g).entries.keys)
+        assertFalse(f2.recoveryPending)
     }
 
     // N2: an interrupted config swap; the per-entry commit already recorded the new profile.
     @Test
     fun interruptedConfigSwapMustFinishOnRetry() = runBlocking {
-        val home = temp()
-        val g = game()
-        val store = RealModStore(home)
-        payload(store, "moda", "1", mapOf("a.dll" to "a"))
-        payload(store, "modb", "1", mapOf("b.dll" to "b"))
-        val cfg = g.resolve("BepInEx/config/x.cfg").also { it.parent.createDirectories() }
-        cfg.writeText("shared")
-        val f = RealGameFolder(home, store, noNet, running = { false })
-        f.apply(plan(g, "a", true, "moda"))
-        cfg.writeText("A")
-        f.apply(plan(g, "b", true, "modb"))
-        cfg.writeText("B")
-        f.apply(plan(g, "a", true, "moda"))
-        assertEquals("A", cfg.readText())
-        val target = "\"target\": \"${g.resolve("BepInEx/config")}\""
-        DiskFaults.step = {
-            if (it == "prepared" && hasJournal(home.resolve("game-transactions"), target))
-                throw DiskCrash()
+        // Recovery puts the old config back before the new one is in place, and keeps it after.
+        for ((stage, swapped) in
+            listOf(
+                "prepared" to false,
+                "old-moved" to false,
+                "new-rename-before-journal" to true,
+                "promoted" to true,
+            )) {
+            val home = temp()
+            val g = game()
+            val store = RealModStore(home)
+            payload(store, "moda", "1", mapOf("a.dll" to "a"))
+            payload(store, "modb", "1", mapOf("b.dll" to "b"))
+            val cfg = g.resolve("BepInEx/config/x.cfg").also { it.parent.createDirectories() }
+            cfg.writeText("shared")
+            val f = RealGameFolder(home, store, noNet, running = { false })
+            f.apply(plan(g, "a", true, "moda"))
+            cfg.writeText("A")
+            f.apply(plan(g, "b", true, "modb"))
+            cfg.writeText("B")
+            f.apply(plan(g, "a", true, "moda"))
+            assertEquals("A", cfg.readText(), stage)
+            val journals = home.resolve("game-transactions")
+            interruptDisk({ it == stage && hasJournal(journals, cfg.parent) }) {
+                f.apply(plan(g, "b", true, "modb"))
+            }
+            assertTrue(hasJournal(journals, cfg.parent), "$stage: the crash left no journal")
+            val f2 = RealGameFolder(home, RealModStore(home), noNet, running = { false })
+            f2.recoverPending()
+            assertFalse(f2.recoveryPending, stage)
+            assertEquals(if (swapped) "B" else "A", cfg.readText(), stage)
+            assertEquals(if (swapped) "b" else "a", record(g).profileId, stage)
+            f2.apply(plan(g, "b", true, "modb"))
+            assertEquals("B", cfg.readText(), stage)
+            assertEquals("b", record(g).profileId, stage)
+            assertEquals(setOf("modb"), record(g).entries.keys, stage)
+            f2.apply(plan(g, "a", true, "moda"))
+            assertEquals("A", cfg.readText(), stage)
+            assertTrue(containsText(home.resolve("profiles/b"), "B"), stage)
         }
-        try {
-            runCatching { f.apply(plan(g, "b", true, "modb")) }
-        } finally {
-            DiskFaults.step = {}
-        }
-        val f2 = RealGameFolder(home, RealModStore(home), noNet, running = { false })
-        f2.recoverPending()
-        f2.apply(plan(g, "b", true, "modb"))
-        val whileB = cfg.readText()
-        f2.apply(plan(g, "a", true, "moda"))
-        val bSaved = containsText(home.resolve("profiles/b"), "B")
-        println(
-            "PROBE N2 game config with profile b active after retry: $whileB; profile b's saved config still has B: $bSaved; record ${record(g).profileId}"
-        )
-        assertEquals("B", whileB)
-        assertTrue(bSaved)
     }
 
     // N3: an edited shipped file; notice says the kept files return with this profile.
@@ -295,6 +305,7 @@ class Review4ProbeTest {
         val a = storeWith(store, f, g, started)
         a.setOn(listOf("moda"), true)
         a.awaitDiskIdle()
+        assertFalse(g.resolve("BepInEx/plugins/moda").exists(), "The first apply was not skipped")
         folderSeesGame = false // game closed again
         a.play()
         withTimeout(5000) { started.await() }
@@ -344,20 +355,18 @@ class Review4ProbeTest {
     // N1b: same cross-device crash; the next NNOMM start.
     @Test
     fun crossDeviceCrashMustNotBlockStartup() = runBlocking {
-        val home = shm()
+        val home = otherVolume()
         val g = game()
         val store = RealModStore(home)
         payload(store, "moda", "1", mapOf("a.dll" to "a"))
         val f = RealGameFolder(home, store, noNet, running = { false })
         f.apply(plan(g, "default", false, "moda"))
-        DiskFaults.step = {
-            if (it == "promoted" && hasJournal(home.resolve("game-transactions"))) throw DiskCrash()
+        val moda = g.resolve("BepInEx/plugins/moda")
+        val journals = home.resolve("game-transactions")
+        interruptDisk({ it == "promoted" && hasJournal(journals, moda) }) {
+            f.apply(plan(g, "default", false))
         }
-        try {
-            runCatching { f.apply(plan(g, "default", false)) }
-        } finally {
-            DiskFaults.step = {}
-        }
+        assertTrue(hasJournal(journals, moda), "The crash must leave its journal")
         val settings =
             defaultSettings().let {
                 it.copy(
@@ -378,10 +387,14 @@ class Review4ProbeTest {
                     game = GameInfo(g.toString()),
                 )
             )
-        val r = runCatching { RealRuntime.open(home) }
-        r.getOrNull()?.shutdown()
-        println("PROBE N1b open after cross-device crash: ${r.exceptionOrNull()}")
-        assertTrue(r.isSuccess)
+        val runtime = RealRuntime.open(home)
+        try {
+            assertFalse(runtime.store.state.value.gameIoPending)
+        } finally {
+            runtime.shutdown()
+        }
+        assertFalse(hasJournal(journals), "Startup did not finish the cross-device recovery")
+        assertFalse(moda.exists())
     }
 
     // N7: a second takeover adopts NNOMM's own placed mods again as new local mods.
@@ -473,27 +486,29 @@ class Review4ProbeTest {
         config.resolve("x.cfg").writeText("player")
         val src = temp("cfg-")
         src.resolve("x.cfg").writeText("profile")
-        DiskFaults.step = { if (it == "old-moved") throw DiskCrash() }
-        try {
-            runCatching { replaceTree(config, src, home.resolve("transactions")) }
-        } finally {
-            DiskFaults.step = {}
-        }
+        val journals = home.resolve("transactions")
+        interruptDisk({ it == "old-moved" }) { replaceTree(config, src, journals) }
         assertFalse(config.exists())
         val store = RealModStore(home) // startup during play: game journal deferred
-        assertTrue(hasJournal(home.resolve("transactions")))
+        assertTrue(hasJournal(journals, config))
         DiskFaults.step = {
             if (it == "old-moved") throw java.io.IOException("simulated write failure")
         }
         try {
-            runCatching { payload(store, "m", "1", mapOf("m.dll" to "m")) }
+            val failure =
+                assertFailsWith<java.io.IOException> {
+                    payload(store, "m", "1", mapOf("m.dll" to "m"))
+                }
+            assertEquals("simulated write failure", failure.message)
         } finally {
             DiskFaults.step = {}
         }
-        println(
-            "PROBE N9 game config restored while the game runs: ${config.exists()}; game journal still pending: ${hasJournal(home.resolve("transactions"), "BepInEx")}"
-        )
         assertFalse(config.exists(), "game folder changed by a store write during play")
+        assertTrue(hasJournal(journals, config), "The game journal must wait for the game")
+        val closed = RealGameFolder(home, store, noNet, running = { false })
+        closed.recoverPending()
+        assertFalse(closed.recoveryPending)
+        assertEquals("player", config.resolve("x.cfg").readText())
     }
 
     // N11: apply-time trimming deletes recovery copies whose bytes exist nowhere else.

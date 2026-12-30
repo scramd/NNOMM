@@ -20,20 +20,18 @@ class LoaderPartialPlacementTest {
     fun reviewOwnershipWriteDeniedLosesInstalledFiles() = runBlocking {
         val f = fixture(false, null, orders[0])
         val player = f.game.resolve("player.txt").apply { writeText("keep me") }
-        val permissions = Files.getPosixFilePermissions(f.home)
-        DiskFaults.step = {
-            if (it == "journal-deleted")
-                Files.setPosixFilePermissions(
-                    f.home,
-                    java.nio.file.attribute.PosixFilePermissions.fromString("r-x------"),
-                )
-        }
-        try {
-            assertFailsWith<AccessDeniedException> { f.folder.installLoader(f.game.toString()) }
-        } finally {
-            DiskFaults.step = {}
-            Files.setPosixFilePermissions(f.home, permissions)
-        }
+        requireDeniableWrites(f.home)
+        var allow: (() -> Unit)? = null
+        DiskFaults.step = { if (it == "journal-deleted") allow = denyNewFiles(f.home) }
+        val failure =
+            try {
+                assertFailsWith<AccessDeniedException> { f.folder.installLoader(f.game.toString()) }
+            } finally {
+                DiskFaults.step = {}
+                allow?.invoke()
+            }
+        assertNotNull(allow, "The denial was never applied")
+        assertTrue(loaderFailureHelp(failure).contains("its own storage folder"))
         assertNull(record(f).read())
         assertTrue(f.folder.recoveryPending)
         // Retry must recover even though BepInEx is already detected.
@@ -42,6 +40,38 @@ class LoaderPartialPlacementTest {
         assertFalse(f.folder.recoveryPending)
         f.folder.repairLoader(f.game.toString())
         assertUninstallKeepsPlayer(f, player)
+    }
+
+    // The same loss without permissions, so it also runs as root: a folder in the way refuses
+    // the first record (nothing published) or the last one (hashes already published).
+    @Test
+    fun refusedOwnershipRecordStaysPendingUntilItCanBeWritten() = runBlocking {
+        for (suffix in listOf(".archive", "")) {
+            val f = fixture(false, null, orders[0])
+            val player = f.game.resolve("player.txt").apply { writeText("keep me") }
+            val obstacle = record(f).path.let { it.resolveSibling(it.name + suffix) }
+            DiskFaults.step = { if (it == "journal-deleted") obstacle.createDirectory() }
+            try {
+                assertFailsWith<java.io.IOException> { f.folder.installLoader(f.game.toString()) }
+            } finally {
+                DiskFaults.step = {}
+            }
+            assertTrue(obstacle.isDirectory(), "The obstacle was never placed")
+            assertTrue(f.home.resolve("transactions").listDirectoryEntries("*.txn").isEmpty())
+            assertTrue(orders[0].all { f.game.resolve(it).isRegularFile() })
+            assertTrue(f.folder.recoveryPending)
+            // Recovery against the same refusal must keep the evidence.
+            f.folder.recoverPending()
+            assertTrue(f.folder.recoveryPending)
+            obstacle.deleteExisting()
+            assertNull(record(f).read())
+            f.folder.installLoader(f.game.toString())
+            assertRecordedPlacements(f)
+            assertEquals(4, record(f).read()!!.size)
+            assertFalse(f.folder.recoveryPending)
+            f.folder.repairLoader(f.game.toString())
+            assertUninstallKeepsPlayer(f, player)
+        }
     }
 
     private class Crash : Error()
@@ -238,7 +268,9 @@ class LoaderPartialPlacementTest {
     private val dll = "5.4.23.4".toByteArray(Charsets.UTF_16LE)
     private val roots = mutableListOf<Path>()
 
-    private fun temp() = Files.createTempDirectory("loader-partial-").also { roots += listOf(it) }
+    // Records are keyed by the real path; a Windows short name or a linked temp folder is not it.
+    private fun temp() =
+        Files.createTempDirectory("loader-partial-").toRealPath().also { roots += listOf(it) }
 
     @AfterTest
     fun clean() {
@@ -431,7 +463,7 @@ class LoaderPartialPlacementTest {
             val target = f.game.resolve("BepInEx/core/BepInEx.dll")
             val player = f.game.resolve("player.txt").apply { writeText("keep me") }
             DiskFaults.beforeMove = { if (it == target) throw AccessDeniedException(it.toString()) }
-            assertFails { f.folder.installLoader(f.game.toString()) }
+            assertFailsWith<AccessDeniedException> { f.folder.installLoader(f.game.toString()) }
             DiskFaults.beforeMove = {}
             assertRecordedPlacements(f)
             val placed = record(f).read()!!
