@@ -75,12 +75,19 @@ New-Item -ItemType File -Path $env:NNOMM_SANDBOX_LAUNCHER
 
 ## Tests
 
+Run the normal suites locally on Windows and Linux from the same revision. Do not wait for a GitHub build to find platform differences. The release workflow tests only on Ubuntu.
+
+Close Nuclear Option first. Run only one core suite at a time on each machine. The process detection tests start a child using the test JDK, not the game. Other tests can see that child as a running game.
+
 ```sh
 # Normal tests: core and UI
 tools/gradlew-locked --no-daemon :core:test :composeApp:jvmTest
 
 # Exhaustive crash runs (slow)
 tools/gradlew-locked --no-daemon :core:crashTests
+
+# Time the Library, profile switches and takeover on an idle machine
+tools/gradlew-locked --no-daemon :core:performanceTests --rerun
 
 # Check formatting. Use :core:spotlessApply separately to rewrite files.
 tools/gradlew-locked :core:spotlessCheck
@@ -90,9 +97,15 @@ Windows PowerShell: quote the full version property. Use `--continue` to run the
 
 ```powershell
 .\gradlew.bat --no-daemon --continue '-PnnommVersion=0.2.0' :core:test :composeApp:jvmTest
+.\gradlew.bat --no-daemon '-PnnommVersion=0.2.0' :core:crashTests
+.\gradlew.bat --no-daemon '-PnnommVersion=0.2.0' :core:performanceTests --rerun
 ```
 
-See [dated results and known Windows fixture failures](../design/STATUS.md). Normal tests exclude the exhaustive crash runs. Disk tests force writes to disk. A memory-backed `java.io.tmpdir` makes them faster.
+Normal tests include focused recovery cases. Run the separate crash tests before a release and after changes to disk writes, recovery or the loader. Disk tests force writes to disk. A memory-backed `java.io.tmpdir` makes them faster. Run the performance tests separately to check the time budgets without other builds competing for resources. `--rerun` forces fresh measurements.
+
+Check the reports under `core/build/reports/tests/<task>/` and `composeApp/build/reports/tests/jvmTest/` for failures **and skips**. See [dated results](../design/STATUS.md). The UI tests exercise Compose scenes and application state, not the packaged window or Steam.
+
+Two recovery tests need a real move between file systems. They try `/dev/shm` and the system temporary folder. If neither is on a different volume from the test game, Gradle reports both tests as skipped. Set `NNOMM_TEST_OTHER_VOLUME` to an existing writable folder on a second volume to run them. An invalid override fails the tests. Confirm that these tests ran on at least one machine before a release.
 
 ### Test the packaged agent client
 

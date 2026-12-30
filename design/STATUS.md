@@ -4,18 +4,22 @@
 
 The published 0.1.2-beta.1 is a test release on both platforms. **0.2.0 is planned, not published.** The plan is one normal release with Windows stable and [Linux support in beta](../docs/linux.md). Linux users will not need the test update channel. The development branch adds native Linux support alongside Proton and [temporary agent access](../docs/agent-access.md).
 
-Normal tests on `master` on 2026-12-30:
+Local checks on the development branch:
 
-| Platform | Core | UI |
-| --- | --- | --- |
-| Linux | 505 passed | 56 passed |
-| Windows | 485 passed, 20 known fixture failures | 56 passed |
+| Platform | Normal core tests | Compose UI | Crash tests | Performance tests |
+| --- | --- | --- | --- | --- |
+| Linux | 530 passed | 80 passed | 10 passed | 3 passed |
+| Windows | 528 passed, 2 skipped | 80 passed | 10 passed | 3 passed |
 
-The Windows failures match the [original fixture analysis](WINDOWS-RESULTS.md). The UI tests do not click through a running window. These runs exclude the exhaustive crash tests and do not establish packaged app or Steam behaviour. See [test commands and platform checks](../docs/development.md#tests).
+The Windows machine had one writable volume. Both cross-volume recovery tests passed on Linux. The Windows tests now start a controlled child process rather than a shell script. They exercise a real write denial on a temporary folder. The [first Windows results](WINDOWS-RESULTS.md) describe the old fixtures.
 
-In a separate Windows diagnostic run, 17 failed cases passed with the same core code after changing only test inputs and cleanup: a Windows process instead of shell scripts, escaped paths in JSON, absolute expected paths and time for the test process to exit before cleanup. The two cross-filesystem cases and the POSIX permission case were not rerun. These changes were not applied to the suite.
+On both platforms the loader tests covered 1,792 cases with manual file changes and 2,600 cases with a second interruption during recovery. The Linux run used a memory-backed temporary folder for the core and crash tests. The Windows run used NTFS.
 
-One passing test also needs attention. On Windows, `Review4ProbeTest.interruptedConfigSwapMustFinishOnRetry` looked for an unescaped path inside a JSON journal. Its checks passed without the intended interruption. With an escaped path and an explicit check that the interruption occurred, recovery passed in the diagnostic run.
+Recovery tests read the paths from the JSON journal and check that the requested interruption occurred. The previous Windows config test could pass without an interruption. Undo tests advance a clock instead of waiting for a deadline. The normal suite checks the results of Library operations. Only the separate performance suite enforces time budgets.
+
+The UI tests send key and pointer events to Compose scenes. They exposed a focus bug: Library shortcuts could require a click on a row first. The shell and table now track focus separately. The tests check that shortcuts work after a control disappears and that pressing Tab immediately followed by Delete does not uninstall a mod when focus has moved to a button.
+
+These checks do not prove that the packaged window routes keys correctly or that Steam starts the right game. See [test commands and platform checks](../docs/development.md#tests).
 
 ## What works
 
