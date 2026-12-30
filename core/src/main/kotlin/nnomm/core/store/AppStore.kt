@@ -992,7 +992,8 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                 if (game.platform == GamePlatform.LINUX_NATIVE)
                     "For mods on native Linux, set ./run_bepinex.sh %command% in this game's Steam launch options."
                 else
-                    "For mods under Proton, set WINEDLLOVERRIDES=\"winhttp.dll=n,b\" %command% in this game's Steam launch options."
+                    "For mods under Proton, set WINEDLLOVERRIDES=\"winhttp.dll=n,b\" %command% in this game's Steam launch options.",
+                ms = 30000,
             )
         }
     }
@@ -1113,7 +1114,8 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                 depId in current.installed &&
                     current.installed[depId]?.profiles?.get(profileId) == committedDepStates[depId]
             }
-        val allUndoCandidates = setOf(targetId) + newlyInstalledDeps + candidatePrevRestore.keys
+        val newDepSet = newlyInstalledDeps.toSet()
+        val allUndoCandidates = setOf(targetId) + newDepSet + candidatePrevRestore.keys
         fun reachableFrom(st: AppState, roots: Collection<Pair<String, String?>>): Set<String> {
             val out = mutableSetOf<String>()
             for ((rootId, ver) in roots) {
@@ -1122,29 +1124,69 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
             }
             return out
         }
-        fun keepByExternalUsers(st: AppState, depId: String): Boolean {
-            if (depId in activeBatchDepIdsThisProfile) return true
-            val preExisting = preExistingDependentsByDep[depId].orEmpty()
-            val externalRoots =
-                st.installed.keys
-                    .filter { otherId ->
-                        otherId !in allUndoCandidates &&
-                            otherId !in preExisting &&
-                            isOn(st, otherId, profileId)
-                    }
-                    .map { it to verOf(st, it, profileId) }
-            return depId in reachableFrom(st, externalRoots)
+        // Build a tentative state with every candidate restored (or off for newly installed deps),
+        // then grow the kept set until fixed point so order never affects chains, upgrades or cycles.
+        fun stateWithKept(base: AppState, kept: Set<String>): AppState {
+            var next = base
+            for ((depId, prev) in candidatePrevRestore) {
+                if (depId !in next.installed) continue
+                val targetState =
+                    if (depId in kept) committedDepStates[depId] ?: prev else prev
+                next =
+                    setProfileMod(
+                        next,
+                        depId,
+                        profileId,
+                        on = targetState.on,
+                        version = targetState.version,
+                        pinned = targetState.pinned,
+                    )
+            }
+            for (depId in newlyInstalledDeps) {
+                if (depId !in next.installed) continue
+                next = setProfileMod(next, depId, profileId, on = depId in kept)
+            }
+            return next
         }
-        // Restore every unchanged pre-existing dependency that is not needed by any staying mod
-        // outside this undo set (handles chains, mixed upgrades, and cycles in one pass).
+        val keptInThisProfile = mutableSetOf<String>()
+        var grew = true
+        while (grew) {
+            grew = false
+            val tentative = stateWithKept(current, keptInThisProfile)
+            for (depId in candidatePrevRestore.keys + newlyInstalledDeps) {
+                if (depId in keptInThisProfile) continue
+                if (depId in activeBatchDepIdsThisProfile) {
+                    keptInThisProfile += depId
+                    grew = true
+                    continue
+                }
+                val preExisting = preExistingDependentsByDep[depId].orEmpty()
+                val roots =
+                    tentative.installed.keys
+                        .filter { otherId ->
+                            otherId != targetId &&
+                                otherId !in preExisting &&
+                                (otherId !in allUndoCandidates || otherId in keptInThisProfile ||
+                                    (otherId in candidatePrevRestore &&
+                                        candidatePrevRestore.getValue(otherId).on &&
+                                        depId in newDepSet)) &&
+                                isOn(tentative, otherId, profileId)
+                        }
+                        .map { it to verOf(tentative, it, profileId) } +
+                        activeBatchDepIdsThisProfile.map { it to verOf(tentative, it, profileId) }
+                if (depId in reachableFrom(tentative, roots)) {
+                    keptInThisProfile += depId
+                    grew = true
+                }
+            }
+        }
         if (candidatePrevRestore.isNotEmpty()) {
             change { st ->
                 var next = st
                 for ((depId, prev) in candidatePrevRestore) {
-                    if (depId !in next.installed) continue
+                    if (depId !in next.installed || depId in keptInThisProfile) continue
                     if (next.installed[depId]?.profiles?.get(profileId) != committedDepStates[depId])
                         continue
-                    if (keepByExternalUsers(next, depId)) continue
                     next =
                         setProfileMod(
                             next,
@@ -1158,34 +1200,11 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
                 next
             }
         }
-        // Any newly installed dependency not reachable from remaining ON mods in this profile
-        // (including pre-existing deps that stayed ON) can be uninstalled or turned off cleanly.
         val afterRestore = state.value
-        val newDepSet = newlyInstalledDeps.toSet()
-        val retainedNewRoots =
-            newlyInstalledDeps.filter { depId ->
-                val preExisting = preExistingDependentsByDep[depId].orEmpty()
-                val stayingRoots =
-                    afterRestore.installed.keys
-                        .filter { otherId ->
-                            otherId != targetId &&
-                                otherId !in newDepSet &&
-                                otherId !in preExisting &&
-                                isOn(afterRestore, otherId, profileId)
-                        }
-                        .map { it to verOf(afterRestore, it, profileId) } +
-                        activeBatchDepIdsThisProfile.map { it to verOf(afterRestore, it, profileId) }
-                depId in reachableFrom(afterRestore, stayingRoots)
-            }
-        val retainedNewClosure =
-            reachableFrom(
-                afterRestore,
-                retainedNewRoots.map { it to verOf(afterRestore, it, profileId) },
-            )
         val toUninstall = mutableListOf(targetId)
         val toTurnOffOnly = mutableListOf<String>()
         for (depId in newlyInstalledDeps) {
-            if (depId in retainedNewClosure) continue
+            if (depId in keptInThisProfile) continue
             val usedInOtherProfile =
                 afterRestore.profiles.any {
                     it.id != profileId && isOn(afterRestore, depId, it.id)

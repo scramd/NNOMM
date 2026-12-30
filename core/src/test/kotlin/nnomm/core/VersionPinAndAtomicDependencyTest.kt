@@ -880,5 +880,100 @@ class VersionPinAndAtomicDependencyTest {
             assertNull(cycleStore.state.value.installed["cyc-p"])
             assertNull(cycleStore.state.value.installed["cyc-a"])
             assertNull(cycleStore.state.value.installed["cyc-b"])
+
+            // External pre-existing mod X -> A (unversioned). A 1.0 has no deps; B 1.0 is OFF.
+            // Install P -> A 2.0 -> B 2.0.
+            // Case 1: Undo P immediately -> A returns to 1.0 ON (still needed by X), B returns to 1.0 OFF.
+            val extB = modWithVersions("ext-b", "Ext B", ModVersion("1.0.0"), ModVersion("2.0.0"))
+            val extA =
+                modWithVersions(
+                    "ext-a",
+                    "Ext A",
+                    ModVersion("1.0.0"),
+                    ModVersion("2.0.0", dependencies = listOf(PackageReference("ext-b", "2.0.0"))),
+                )
+            val extX =
+                modWithVersions(
+                    "ext-x",
+                    "Ext X",
+                    ModVersion("1.0.0", dependencies = listOf(PackageReference("ext-a"))),
+                )
+            val extP =
+                modWithVersions(
+                    "ext-p",
+                    "Ext P",
+                    ModVersion("1.0.0", dependencies = listOf(PackageReference("ext-a", "2.0.0"))),
+                )
+            val extY =
+                modWithVersions(
+                    "ext-y",
+                    "Ext Y",
+                    ModVersion("1.0.0", dependencies = listOf(PackageReference("ext-a", "2.0.0"))),
+                )
+            val extInitial =
+                AppState(
+                    catalog = listOf(extB, extA, extX, extP, extY),
+                    profiles = listOf(Profile("default", "Default")),
+                    profileId = "default",
+                    installed =
+                        mapOf(
+                            "ext-x" to
+                                InstalledMod(
+                                    "ext-x",
+                                    versions = setOf("1.0.0"),
+                                    defaultVersion = "1.0.0",
+                                    profiles = mapOf("default" to ProfileMod(true, "1.0.0")),
+                                ),
+                            "ext-a" to
+                                InstalledMod(
+                                    "ext-a",
+                                    versions = setOf("1.0.0"),
+                                    defaultVersion = "1.0.0",
+                                    profiles = mapOf("default" to ProfileMod(true, "1.0.0")),
+                                ),
+                            "ext-b" to
+                                InstalledMod(
+                                    "ext-b",
+                                    versions = setOf("1.0.0"),
+                                    defaultVersion = "1.0.0",
+                                    profiles = mapOf("default" to ProfileMod(false, "1.0.0")),
+                                ),
+                        ),
+                    settings = SettingsValues(general = mapOf("autoDeps" to JsonPrimitive("true"))),
+                    connection = CatalogConnection(ConnectionKind.READY, 1L),
+                )
+            val extStore1 = AppStore(extInitial, fakeIo(), backgroundScope)
+            extStore1.install("ext-p")
+            advanceTimeBy(500)
+            runCurrent()
+            assertEquals("2.0.0", verOf(extStore1.state.value, "ext-a"))
+            assertEquals("2.0.0", verOf(extStore1.state.value, "ext-b"))
+            assertTrue(isOn(extStore1.state.value, "ext-b"))
+            extStore1.undo()
+            advanceTimeBy(500)
+            runCurrent()
+            assertNull(extStore1.state.value.installed["ext-p"])
+            assertEquals("1.0.0", verOf(extStore1.state.value, "ext-a"))
+            assertTrue(isOn(extStore1.state.value, "ext-a"))
+            assertEquals("1.0.0", verOf(extStore1.state.value, "ext-b"))
+            assertFalse(isOn(extStore1.state.value, "ext-b"))
+
+            // Case 2: Later mod Y installs and needs A 2.0, then Undo P -> BOTH A 2.0 and B 2.0 stay ON.
+            val extStore2 = AppStore(extInitial, fakeIo(), backgroundScope)
+            extStore2.install("ext-p")
+            advanceTimeBy(500)
+            runCurrent()
+            val pUndoToast = extStore2.state.value.toasts.last { it.action == "Undo" }
+            extStore2.install("ext-y")
+            advanceTimeBy(500)
+            runCurrent()
+            extStore2.runToast(pUndoToast.id)
+            advanceTimeBy(500)
+            runCurrent()
+            assertNull(extStore2.state.value.installed["ext-p"])
+            assertEquals("2.0.0", verOf(extStore2.state.value, "ext-a"))
+            assertTrue(isOn(extStore2.state.value, "ext-a"))
+            assertEquals("2.0.0", verOf(extStore2.state.value, "ext-b"))
+            assertTrue(isOn(extStore2.state.value, "ext-b"))
         }
 }
