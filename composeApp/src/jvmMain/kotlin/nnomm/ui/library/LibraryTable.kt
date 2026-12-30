@@ -49,10 +49,11 @@ internal fun LibraryTable(
             else groups.filter { it.key !in collapsedGroups }.flatMap { it.ids }
         }
     LaunchedEffect(visibleKeys) { selection.retain(visibleKeys.toSet()) }
+    DisposableEffect(model) { onDispose { model.ui.libraryTableFocused = false } }
     BoxWithConstraints(
         modifier
             .focusRequester(focus)
-            .onFocusChanged { model.ui.pageKeysEnabled = it.isFocused }
+            .onFocusChanged { model.ui.libraryTableFocused = it.isFocused }
             .focusable()
     ) {
         val narrow = maxWidth <= 800.dp

@@ -2,12 +2,10 @@ package nnomm.ui
 
 import kotlin.test.*
 import nnomm.core.model.*
-import nnomm.core.rules.availableVersion
-import nnomm.core.rules.hasUpdate
 
 class PreReleaseUpdateLabelTest {
     @Test
-    fun preReleaseOnlyModUpdateRendersLibraryAndModPanelWithoutCrashing() {
+    fun theLibraryAndThePanelOfferTheUpdateOfAModWithOnlyTestVersions() {
         val preOnlyMod =
             CatalogMod(
                 id = "pre-only",
@@ -21,7 +19,8 @@ class PreReleaseUpdateLabelTest {
             )
         assertNull(preOnlyMod.newestRelease)
         DialogScene(
-                "page=library&panel=mod:pre-only",
+                // The filter brings the row into view; the list does not draw rows below the window.
+                "page=library&q=pre-release&panel=mod:pre-only",
                 { s ->
                     s.copy(
                         nowMillis = s.nowMillis + 1L,
@@ -42,10 +41,10 @@ class PreReleaseUpdateLabelTest {
                 },
             )
             .use { scene ->
-                val state = scene.model.store.state.value
-                assertTrue(hasUpdate(state, "pre-only"))
-                assertEquals("0.2.0-beta.1", availableVersion(state, "pre-only")?.version)
-                assertEquals("pre-only", scene.model.ui.panel?.modId)
+                assertContains(scene.controls(), "Select Pre-Release Only Mod")
+                // The version in the row is a button that names the version it updates to.
+                assertContains(scene.controls(), "0.2.0-beta.1")
+                assertContains(scene.controls(), "Update to 0.2.0-beta.1")
             }
     }
 }

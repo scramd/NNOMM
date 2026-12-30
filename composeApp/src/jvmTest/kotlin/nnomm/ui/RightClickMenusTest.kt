@@ -6,9 +6,7 @@ import nnomm.core.rules.isOn
 import nnomm.ui.kit.MenuEntry
 import nnomm.ui.library.browseItems
 import nnomm.ui.library.modItems
-import nnomm.ui.library.selectionItems
 import nnomm.ui.shell.profileItems
-import nnomm.ui.shots.*
 
 class RightClickMenusTest {
     private fun List<MenuEntry>.items() = filterIsInstance<MenuEntry.Item>()
@@ -17,8 +15,8 @@ class RightClickMenusTest {
 
     @Test
     fun browseMenuFollowsTheModState() {
-        mockStore("").use { store ->
-            val model = AppModel(store, ShotPlatform)
+        withModel { model ->
+            val store = model.store
             val s = store.state.value
             val installed = s.installed.keys.first()
             val other = s.catalog.first { it.id !in s.installed }.id
@@ -39,8 +37,8 @@ class RightClickMenusTest {
 
     @Test
     fun onlyALocalModOffersToReplaceItsFile() {
-        mockStore("").use { store ->
-            val model = AppModel(store, ShotPlatform)
+        withModel { model ->
+            val store = model.store
             val s = store.state.value
             val local = s.installed.keys.first { s.mod(it).localFile != null }
             val registry = s.installed.keys.first { s.mod(it).localFile == null }
@@ -55,31 +53,43 @@ class RightClickMenusTest {
 
     @Test
     fun selectionMenuActsOnEverySelectedMod() {
-        mockStore("").use { store ->
-            val model = AppModel(store, ShotPlatform)
-            val picked = store.state.value.installed.keys.take(3).toSet()
-            var removed: Set<String>? = null
-            var cleared = false
-            val menu =
-                selectionItems(model, store.state.value, picked, { removed = it }) {
-                    cleared = true
-                }
-            assertEquals(MenuEntry.Heading("3 selected"), menu.first())
-            menu.item("Turn off").action()
-            assertTrue(picked.none { isOn(store.state.value, it) })
-            menu.item("Turn on").action()
-            assertTrue(picked.all { isOn(store.state.value, it) })
-            menu.items().first { it.danger }.action()
-            assertEquals(picked, removed)
-            menu.item("Clear the selection").action()
-            assertTrue(cleared)
+        DialogScene("page=library").use { d ->
+            val picked = setOf("autopilot", "better-flares")
+            fun on() = picked.filter { isOn(d.store.state.value, it) }.toSet()
+            d.click("Select Autopilot Hold")
+            d.click("Select Better Flares")
+            assertEquals(picked, on())
+            for ((entry, expected) in listOf("Turn off" to emptySet<String>(), "Turn on" to picked)) {
+                d.rightClick("Better Flares")
+                d.click(entry)
+                assertEquals(expected, on(), entry)
+                assertEquals(picked, d.model.ui.library.selection, entry)
+            }
+            d.rightClick("Autopilot Hold")
+            d.click("Uninstall (all profiles)")
+            assertTrue(picked.none { it in d.store.state.value.installed })
+            assertTrue(isOn(d.store.state.value, "warthog"))
+        }
+    }
+
+    @Test
+    fun aRightClickOutsideTheSelectionIsForThatRowOnly() {
+        DialogScene("page=library").use { d ->
+            d.click("Select Autopilot Hold")
+            d.click("Select Better Flares")
+            d.rightClick("A-9 Warthog II")
+            assertEquals(emptySet(), d.model.ui.library.selection)
+            d.click("Turn off")
+            val s = d.store.state.value
+            assertFalse(isOn(s, "warthog"))
+            assertTrue(isOn(s, "autopilot") && isOn(s, "better-flares"))
         }
     }
 
     @Test
     fun profileMenuOffersPlayOnlyWhileTheGameIsNotRunning() {
-        mockStore("").use { store ->
-            val model = AppModel(store, ShotPlatform)
+        withModel { model ->
+            val store = model.store
             val s = store.state.value
             val other = s.profiles.first { it.id != s.profileId }.id
             assertEquals(
@@ -88,8 +98,8 @@ class RightClickMenusTest {
             )
             assertEquals("Play", profileItems(model, s.profileId).items().first().text)
         }
-        mockStore("running=1").use { store ->
-            val model = AppModel(store, ShotPlatform)
+        withModel("running=1") { model ->
+            val store = model.store
             val texts = profileItems(model, store.state.value.profileId).items().map { it.text }
             assertTrue(texts.none { it.startsWith("Play") })
             assertEquals("Rename", texts.first())

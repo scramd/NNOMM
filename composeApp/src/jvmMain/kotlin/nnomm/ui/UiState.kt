@@ -59,7 +59,10 @@ class UiState {
     /** The open dialog's primary action, run by Enter. Null when Enter must not act. */
     var dialogEnter: (() -> Unit)? = null
     var focusedField: FocusedField? by mutableStateOf(null)
-    var pageKeysEnabled by mutableStateOf(true)
+    /** The shell itself has the focus, or nothing in the window has it. Only the shell writes this. */
+    var pageKeysEnabled: () -> Boolean = { true }
+    /** The Library table itself has the focus. Only the table writes this. */
+    var libraryTableFocused by mutableStateOf(false)
     var downloadsOpen by mutableStateOf(false)
     /** The profile whose name the sidebar shows as a text field. */
     var renamingProfile by mutableStateOf<String?>(null)

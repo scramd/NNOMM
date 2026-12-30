@@ -15,13 +15,17 @@ class AcceptancePreferencesTest {
         assertEquals(1, minimised)
         assertEquals(0, closed)
         gameStartedAction("Close NNOMM", { minimised++ }, { closed++ })
+        assertEquals(1, minimised)
         assertEquals(1, closed)
     }
     @Test fun startupChoicesSelectTheSavedOrExplicitPage() {
-        fun settings(choice: String) = SettingsValues(mapOf("startPage" to JsonPrimitive(choice), "lastPage" to JsonPrimitive("Settings")))
+        fun settings(choice: String, last: String = "Settings") =
+            SettingsValues(mapOf("startPage" to JsonPrimitive(choice), "lastPage" to JsonPrimitive(last)))
         assertEquals(Page.Settings, startupPage(settings("The page I used last")))
         assertEquals(Page.Browse, startupPage(settings("Browse")))
         assertEquals(Page.Library, startupPage(settings("Library")))
+        assertEquals(Page.Browse, startupPage(settings("The page I used last", last = "A page of another version")))
+        assertEquals(Page.Browse, startupPage(SettingsValues()))
     }
     @Test fun manualUnsupportedCheckAnswersEvenWhenAutomaticChecksAreDisabled() = kotlinx.coroutines.runBlocking {
         val answers = mutableListOf<String>()

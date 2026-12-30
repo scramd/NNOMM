@@ -2,6 +2,7 @@ package nnomm.ui
 
 import androidx.compose.ui.input.key.Key
 import kotlin.test.*
+import nnomm.core.model.LoadStatus
 import nnomm.ui.dialogs.*
 
 class LibraryInsightsTest {
@@ -29,52 +30,57 @@ class LibraryInsightsTest {
 
     @Test
     fun treemapDrillDownBackAndOpen() {
-        DialogScene("page=library&overlay=storage").use { scene ->
-            scene.click(915f, 425f)
-            assertEquals("storage", scene.model.ui.overlayKind)
-            scene.click(365f, 120f)
-            scene.click(460f, 250f)
-            assertNull(scene.model.ui.overlay)
-            assertEquals("satellite-map", scene.model.ui.panel?.modId)
+        DialogScene("page=library&overlay=storage").use { d ->
+            assertFalse("Back" in d.controls())
+            d.click(d.controls().single { it.endsWith("more mods") })
+            assertEquals("storage", d.model.ui.overlayKind)
+            // The rest has its own map, of smaller mods. Back shows the largest ones again.
+            d.click("Back")
+            assertFalse("Back" in d.controls())
+            d.click("Nuclear Satellite Map")
+            assertNull(d.model.ui.overlay)
+            assertEquals("satellite-map", d.model.ui.panel?.modId)
         }
     }
 
     @Test
-    fun storageTabAndEnterOpenFirstMod() {
-        DialogScene("page=library&overlay=storage").use { scene ->
-            scene.press(Key.Tab)
-            scene.press(Key.Enter)
-            assertEquals("satellite-map", scene.model.ui.panel?.modId)
-            assertNull(scene.model.ui.overlay)
-        }
-    }
-
-    @Test
-    fun storageIsIndependentOfTheCacheEstimate() {
-        DialogScene("page=library&overlay=storage", { it.copy(storeScanStatus = nnomm.core.model.LoadStatus.FAILED) }).use { scene ->
-            scene.click(460f, 250f)
-            assertEquals("satellite-map", scene.model.ui.panel?.modId)
+    fun storageTabAndEnterOpenFirstModAlsoWhenTheCacheEstimateFailed() {
+        DialogScene("page=library&overlay=storage", { it.copy(storeScanStatus = LoadStatus.FAILED) }).use { d ->
+            d.press(Key.Tab)
+            d.press(Key.Enter)
+            assertEquals("satellite-map", d.model.ui.panel?.modId)
+            assertNull(d.model.ui.overlay)
         }
     }
 
     @Test
     fun graphOpensTheFollowedMod() {
-        DialogScene("page=library&panel=mod:harrier-kai&tab=needs&overlay=graph").use { scene ->
-            scene.click(535f, 235f)
-            scene.click(910f, 155f)
-            assertNull(scene.model.ui.overlay)
-            assertEquals(PanelRef("blueprinter"), scene.model.ui.panel)
+        DialogScene("page=library&panel=mod:harrier-kai&tab=needs&overlay=graph").use { d ->
+            d.click("Blueprinter")
+            assertEquals("graph", d.model.ui.overlayKind)
+            d.click("Open details")
+            assertNull(d.model.ui.overlay)
+            assertEquals(PanelRef("blueprinter"), d.model.ui.panel)
         }
     }
 
     @Test
-    fun graphFollowsLinksAndRestoresPanel() {
-        DialogScene("page=library&panel=mod:harrier-kai&tab=needs&overlay=graph").use { scene ->
-            scene.click(535f, 245f)
-            assertEquals("graph", scene.model.ui.overlayKind)
-            scene.press(Key.Escape)
-            assertNull(scene.model.ui.overlay)
-            assertEquals(PanelRef("harrier-kai", PanelTab.Needs), scene.model.ui.panel)
+    fun graphGoesBackToTheModItCameFrom() {
+        DialogScene("page=library&panel=mod:harrier-kai&tab=needs&overlay=graph").use { d ->
+            d.click("Blueprinter")
+            d.click("Back")
+            d.click("Open details")
+            assertEquals(PanelRef("harrier-kai"), d.model.ui.panel)
+        }
+    }
+
+    @Test
+    fun closingTheGraphLeavesThePanelAsItWas() {
+        DialogScene("page=library&panel=mod:harrier-kai&tab=needs&overlay=graph").use { d ->
+            d.click("Blueprinter")
+            d.press(Key.Escape)
+            assertNull(d.model.ui.overlay)
+            assertEquals(PanelRef("harrier-kai", PanelTab.Needs), d.model.ui.panel)
         }
     }
 }

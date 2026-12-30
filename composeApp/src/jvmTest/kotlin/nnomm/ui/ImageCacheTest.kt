@@ -1,8 +1,8 @@
 package nnomm.ui
 
 import coil3.PlatformContext
+import coil3.disk.DiskCache
 import java.nio.file.Files
-import kotlin.io.path.isDirectory
 import kotlin.test.*
 import nnomm.app.IMAGE_DISK_CACHE_MAX_BYTES
 import nnomm.app.IMAGE_MEMORY_CACHE_MAX_BYTES
@@ -11,24 +11,36 @@ import nnomm.app.imageCacheDirectory
 
 class ImageCacheTest {
     @Test
-    fun imageLoaderConfiguresBoundedMemoryAndPersistentDiskCache() {
+    fun picturesStayOnDiskAfterARestartAndBothCachesHaveALimit() {
         val dir = Files.createTempDirectory("nnomm-coil-cache-")
         try {
             val cacheDir = dir.resolve("images")
-            val loader = buildImageLoader(PlatformContext.INSTANCE, cacheDir)
-            try {
-                assertTrue(cacheDir.isDirectory())
-                val mem = assertNotNull(loader.memoryCache)
+            fun <T> withDiskCache(block: (DiskCache) -> T): T {
+                val loader = buildImageLoader(PlatformContext.INSTANCE, cacheDir)
                 val disk = assertNotNull(loader.diskCache)
-                assertEquals(IMAGE_MEMORY_CACHE_MAX_BYTES, mem.maxSize)
-                assertEquals(IMAGE_DISK_CACHE_MAX_BYTES, disk.maxSize)
-                assertEquals(
-                    cacheDir.toAbsolutePath().normalize().toString(),
-                    disk.directory.toNioPath().toAbsolutePath().normalize().toString(),
-                )
-            } finally {
-                loader.shutdown()
+                try {
+                    assertEquals(IMAGE_MEMORY_CACHE_MAX_BYTES, assertNotNull(loader.memoryCache).maxSize)
+                    assertEquals(IMAGE_DISK_CACHE_MAX_BYTES, disk.maxSize)
+                    return block(disk)
+                } finally {
+                    disk.shutdown()
+                    loader.shutdown()
+                }
             }
+            withDiskCache { disk ->
+                val editor = assertNotNull(disk.openEditor("https://example.com/mod.png"))
+                Files.writeString(editor.metadata.toNioPath(), "headers")
+                Files.writeString(editor.data.toNioPath(), "picture")
+                editor.commit()
+            }
+            val kept = withDiskCache { disk ->
+                assertNotNull(disk.openSnapshot("https://example.com/mod.png")).use { saved ->
+                    val file = saved.data.toNioPath().toAbsolutePath().normalize()
+                    assertTrue(file.startsWith(cacheDir.toAbsolutePath().normalize()))
+                    Files.readString(file)
+                }
+            }
+            assertEquals("picture", kept)
         } finally {
             dir.toFile().deleteRecursively()
         }

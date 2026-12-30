@@ -5,170 +5,221 @@ package nnomm.ui
 import androidx.compose.ui.input.key.*
 import java.io.File
 import kotlin.test.*
-import nnomm.ui.shots.*
+import nnomm.core.rules.isOn
+import nnomm.core.rules.palItems
+import nnomm.ui.shots.ShotPlatform
+import nnomm.ui.shots.mockStore
 
 class ShellContractTest {
+    private fun AppModel.press(key: Key, ctrl: Boolean = false) =
+        shortcut(KeyEvent(key, KeyEventType.KeyDown, isCtrlPressed = ctrl))
+
     @Test
-    fun paletteConsumesNavigationAndClosesBeforeClearingText() {
-        mockStore("").use { store ->
-            val model = AppModel(store, ShotPlatform)
-            model.overlayFactories["palette"] = { object : Overlay {
-                @androidx.compose.runtime.Composable override fun Content() {}
-            } }
-            fun press(key: Key, ctrl: Boolean = false) =
-                model.shortcut(KeyEvent(key, KeyEventType.KeyDown, isCtrlPressed = ctrl))
-            press(Key.K, true)
-            val page = model.ui.page
-            var arrow = 0
-            var alternate = false
-            model.registerOverlayKeys("palette") {
-                if (it.key == Key.DirectionUp) arrow--
-                if (it.key == Key.DirectionDown) arrow++
-                if (it.key == Key.Enter) alternate = it.isCtrlPressed
-                true
+    fun paletteArrowsChooseTheItemThatEnterRuns() {
+        DialogScene("page=library").use { d ->
+            // Up from the first item goes round to the last one.
+            d.press(Key.K, ctrl = true)
+            val last = palItems(d.store.state.value, "").last()
+            assertEquals("Use Friday squad", last.label)
+            d.press(Key.DirectionUp)
+            d.press(Key.Enter)
+            assertNull(d.model.ui.overlay)
+            assertEquals("friday", d.store.state.value.profileId)
+
+            d.press(Key.K, ctrl = true)
+            repeat(palItems(d.store.state.value, "").indexOfFirst { it.label == "Browse" }) {
+                d.press(Key.DirectionDown)
             }
-            press(Key.DirectionDown)
-            press(Key.DirectionUp)
-            press(Key.Enter, true)
-            assertEquals(0, arrow)
-            assertTrue(alternate)
-            press(Key.Two, true)
+            d.press(Key.Enter)
+            assertEquals(Page.Browse, d.model.ui.page)
+        }
+    }
+
+    @Test
+    fun paletteCtrlEnterRunsTheOtherActionOfAModAndNotTheGame() {
+        DialogScene("page=library").use { d ->
+            assertTrue(isOn(d.store.state.value, "minimap"))
+            d.press(Key.K, ctrl = true)
+            d.type("Nuclear Minimap")
+            d.press(Key.Enter, ctrl = true)
+            assertNull(d.model.ui.overlay)
+            assertFalse(isOn(d.store.state.value, "minimap"))
+            assertNull(d.model.ui.panel)
+            assertFalse(d.toasts().any { it.startsWith("Starting Nuclear Option") })
+
+            d.press(Key.K, ctrl = true)
+            d.type("Nuclear Minimap")
+            d.press(Key.Enter)
+            assertEquals("minimap", d.model.ui.panel?.modId)
+        }
+    }
+
+    @Test
+    fun paletteBlocksPageShortcutsAndClosesWithOneKeyWhenItHasText() {
+        DialogScene("page=library").use { d ->
+            for (ctrlK in listOf(false, true)) {
+                d.press(Key.K, ctrl = true)
+                d.type("map")
+                d.press(Key.One, ctrl = true)
+                assertEquals("palette", d.model.ui.overlayKind)
+                assertEquals(Page.Library, d.model.ui.page)
+                if (ctrlK) d.press(Key.K, ctrl = true) else d.press(Key.Escape)
+                assertNull(d.model.ui.overlay)
+            }
+        }
+    }
+
+    @Test
+    fun slashGoesToTheFilterOfTheLibrary() {
+        DialogScene("page=library").use { d ->
+            assertNull(d.focusedText())
+            d.press(Key.Slash)
+            d.type("flares")
+            assertContains(d.controls(), "Select Better Flares")
+            assertFalse("Select Autopilot Hold" in d.controls())
+            d.press(Key.Escape)
+            assertEquals("", d.focusedText())
+            assertContains(d.controls(), "Select Autopilot Hold")
+        }
+    }
+
+    @Test
+    fun ctrlNumbersAndCommaOpenThePages() = withModel { model ->
+        for ((key, page) in
+            listOf(Key.Two to Page.Library, Key.Three to Page.Servers, Key.Comma to Page.Settings, Key.One to Page.Browse)) {
+            assertTrue(model.press(key, ctrl = true))
             assertEquals(page, model.ui.page)
-            var cleared = false
-            model.ui.focusedField = FocusedField({ "typed query" }, { cleared = true })
-            press(Key.Escape)
-            assertNull(model.ui.overlay)
-            assertFalse(cleared)
-            press(Key.K, true)
-            press(Key.K, true)
-            assertNull(model.ui.overlay)
         }
     }
 
     @Test
-    fun shortcutsRespectLayersAndTyping() {
-        mockStore("").use { store ->
-            val model = AppModel(store, ShotPlatform)
-            val layer =
-                object : Overlay {
-                    @androidx.compose.runtime.Composable override fun Content() {}
-                }
-            model.overlayFactories["palette"] = { layer }
-            fun press(key: Key, ctrl: Boolean = false) =
-                model.shortcut(KeyEvent(key, KeyEventType.KeyDown, isCtrlPressed = ctrl))
-            press(Key.K, true)
-            assertSame(layer, model.ui.overlay)
-            press(Key.K, true)
-            assertNull(model.ui.overlay)
-            press(Key.Two, true)
-            assertEquals(Page.Library, model.ui.page)
-            var cleared = false
-            model.ui.focusedField = FocusedField({ "text" }, { cleared = true })
-            model.ui.openMod("minimap")
-            press(Key.Escape)
-            assertTrue(cleared)
-            assertNotNull(model.ui.panel)
-            model.ui.focusedField = null
-            press(Key.Escape)
-            assertNull(model.ui.panel)
-            var pageKey = false
-            model.registerKeys(Page.Library) {
-                pageKey = true
-                true
-            }
-            model.ui.overlay = layer
-            assertFalse(press(Key.DirectionDown))
-            assertFalse(pageKey)
+    fun escapeTakesOneLayerAtATime() = withModel { model ->
+        val ui = model.ui
+        ui.go(Page.Library)
+        ui.library.selection = setOf("minimap")
+        ui.openMod("minimap")
+        var text = "typed"
+        ui.focusedField = FocusedField({ text }, { text = "" })
+        model.openOverlay("rename")
+        ui.downloadsOpen = true
+        ui.dismissMenu = { ui.dismissMenu = null }
+        fun open() =
+            listOfNotNull(
+                "menu".takeIf { ui.dismissMenu != null },
+                "downloads".takeIf { ui.downloadsOpen },
+                "dialog".takeIf { ui.overlay != null },
+                "text".takeIf { text.isNotEmpty() },
+                "panel".takeIf { ui.panel != null },
+                "selection".takeIf { ui.library.selection.isNotEmpty() },
+            )
+        val layers = listOf("menu", "downloads", "dialog", "text", "panel", "selection")
+        assertEquals(layers, open())
+        for (closed in 1..layers.size) {
+            assertTrue(model.press(Key.Escape))
+            assertEquals(layers.drop(closed), open())
+        }
+        assertFalse(model.press(Key.Escape))
+    }
+
+    @Test
+    fun pageKeysRunOnlyWhenNothingElseHasTheKeyboard() = withModel { model ->
+        val ui = model.ui
+        ui.go(Page.Library)
+        val keys = listOf(Key.Enter, Key.Spacebar, Key.Delete, Key.DirectionDown)
+        val ran = mutableListOf<Key>()
+        model.registerKeys(Page.Library) { ran.add(it.key) }
+        fun pressAll(): List<Key> {
+            ran.clear()
+            // A key that the page does not take must stay free for the focused control.
+            val taken = keys.filter { model.press(it) }
+            assertEquals(ran, taken, "the keys that ran and the keys reported as used")
+            return taken
+        }
+        assertEquals(keys, pressAll())
+
+        model.openOverlay("rename")
+        assertEquals(emptyList(), pressAll(), "a dialog is open")
+        model.closeOverlay()
+        ui.focusedField = FocusedField({ "text" }, {})
+        assertEquals(emptyList(), pressAll(), "a text field has the focus")
+        ui.focusedField = null
+        ui.dismissMenu = {}
+        assertEquals(emptyList(), pressAll(), "a menu is open")
+        ui.dismissMenu = null
+        ui.pageKeysEnabled = { false }
+        assertEquals(emptyList(), pressAll(), "a control has the focus")
+        ui.pageKeysEnabled = { true }
+        ui.go(Page.Browse)
+        assertEquals(emptyList(), pressAll(), "another page is open")
+
+        ui.go(Page.Library)
+        assertEquals(keys, pressAll())
+    }
+
+    @Test
+    fun aDroppedModpackOpensAPreviewForANewProfile() = withModel { model ->
+        for (name in listOf("training.nomm.json", "TRAINING.NOMMPACK")) {
+            val file = File(name)
+            model.ui.importMode = "add"
+            model.acceptFiles(listOf(file))
+            assertEquals("import", model.ui.overlayKind)
+            assertEquals(file, model.ui.importFile)
+            assertEquals("new", model.ui.importMode)
+            // The next import must not start with this file.
             model.closeOverlay()
-            assertTrue(press(Key.DirectionDown))
-            assertTrue(pageKey)
+            assertNull(model.ui.importFile)
         }
     }
 
     @Test
-    fun fileImportWaitsForFactoryAndKeepsFile() {
-        mockStore("").use { store ->
-            val model = AppModel(store, ShotPlatform)
+    fun aDroppedModpackIsKeptWhenTheImportDialogIsNotRegistered() =
+        AppModel(mockStore(""), ShotPlatform).use { model ->
             val file = File("training.nomm.json")
             model.acceptFiles(listOf(file))
             assertEquals(file, model.ui.importFile)
             assertNull(model.ui.overlay)
-            var called = false
-            model.overlayFactories["import"] = {
-                called = true
-                object : Overlay {
-                    @androidx.compose.runtime.Composable override fun Content() {}
-                }
-            }
-            model.acceptFiles(listOf(file))
-            assertTrue(called)
-            assertEquals("import", model.ui.overlayKind)
+            assertNull(model.ui.overlayKind)
         }
+
+    @Test
+    fun aDroppedFileThatIsNoModSaysSo() = withModel { model ->
+        model.acceptFiles(listOf(File("notes.txt")))
+        assertNull(model.ui.overlay)
+        assertContains(assertNotNull(model.ui.updateStatus), "notes.txt")
     }
 
     @Test
-    fun pageKeysNeverRunOnControlsAndMenuEscapeComesFirst() {
-        mockStore("").use { store ->
-            val model = AppModel(store, ShotPlatform)
-            model.ui.go(Page.Library)
-            var calls = 0
-            model.registerKeys(Page.Library) {
-                calls++
-                true
-            }
-            model.ui.pageKeysEnabled = false
-            for (key in listOf(Key.Enter, Key.Spacebar, Key.Delete, Key.DirectionDown)) {
-                assertFalse(model.shortcut(KeyEvent(key, KeyEventType.KeyDown)))
-            }
-            assertEquals(0, calls)
-            model.ui.openMod("minimap")
-            model.ui.dismissMenu = { model.ui.dismissMenu = null }
-            assertTrue(model.shortcut(KeyEvent(Key.Escape, KeyEventType.KeyDown)))
-            assertNotNull(model.ui.panel)
-        }
+    fun switchingTheProfileClearsTheSelection() = withModel { model ->
+        model.ui.library.selection = setOf("minimap")
+        model.useProfile("friday")
+        assertEquals("friday", model.store.state.value.profileId)
+        assertTrue(model.ui.library.selection.isEmpty())
     }
 
     @Test
-    fun taoCharacterCommandsAndImportLifecycle() {
-        assertEquals(
-            Key.Spacebar,
-            shortcutEvent(KeyEvent(Key.Unknown, KeyEventType.Unknown, codePoint = 32)).key,
-        )
-        assertEquals(
-            Key.Slash,
-            shortcutEvent(KeyEvent(Key.Unknown, KeyEventType.Unknown, codePoint = 47)).key,
-        )
-        assertEquals(
-            KeyEventType.KeyUp,
-            shortcutEvent(KeyEvent(Key.Unknown, KeyEventType.KeyUp, codePoint = 32)).type,
-        )
-        mockStore("").use { store ->
-            val model = AppModel(store, ShotPlatform)
-            model.ui.importMode = "add"
-            model.acceptFiles(listOf(File("test.nommpack")))
-            assertEquals("new", model.ui.importMode)
-            model.closeOverlay()
-            assertNull(model.ui.importFile)
-            model.ui.library.selection = setOf("minimap")
-            model.useProfile("friday")
-            assertTrue(model.ui.library.selection.isEmpty())
+    fun typedCharactersStandInForTheKeysThatX11LeavesOut() {
+        fun typed(code: Int, type: KeyEventType = KeyEventType.Unknown) =
+            shortcutEvent(KeyEvent(Key.Unknown, type, codePoint = code))
+        for ((code, key) in listOf(32 to Key.Spacebar, 47 to Key.Slash)) {
+            assertEquals(key, typed(code).key)
+            assertEquals(KeyEventType.KeyDown, typed(code).type)
         }
+        assertEquals(KeyEventType.KeyUp, typed(32, KeyEventType.KeyUp).type)
+        // Any other text is not a command.
+        assertEquals(Key.Unknown, typed('a'.code).key)
     }
 
     @Test
-    fun physicalAndTypedSpaceRunOnce() {
-        mockStore("").use { store ->
-            val model = AppModel(store, ShotPlatform)
-            var calls = 0
-            model.registerKeys(Page.Browse) {
-                calls++
-                true
-            }
-            assertTrue(model.shortcut(KeyEvent(Key.Spacebar, KeyEventType.KeyDown)))
-            val typed = KeyEvent(Key.Unknown, KeyEventType.Unknown, codePoint = 32)
-            assertTrue(model.suppressHandledCharacter(typed))
-            assertFalse(model.suppressHandledCharacter(typed))
-            assertEquals(1, calls)
+    fun physicalAndTypedSpaceRunOnce() = withModel { model ->
+        var calls = 0
+        model.registerKeys(Page.Browse) {
+            calls++
+            true
         }
+        assertTrue(model.press(Key.Spacebar))
+        val typed = KeyEvent(Key.Unknown, KeyEventType.Unknown, codePoint = 32)
+        assertTrue(model.suppressHandledCharacter(typed))
+        assertFalse(model.suppressHandledCharacter(typed))
+        assertEquals(1, calls)
     }
 }

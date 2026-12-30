@@ -1,29 +1,33 @@
 package nnomm.ui.settings
 
 import kotlin.test.*
+import nnomm.core.agent.Permission
 import nnomm.core.agent.Permission.*
 import nnomm.ui.DialogScene
 
 class AgentDraftTest {
     @Test
     fun narrowWindowLetsTheUserEditAPresetBeforeStarting() {
-        DialogScene("page=settings&cat=game", width = 760, height = 860).use { scene ->
-            val settings = scene.model.ui.settings
-            scene.click(105f, 413f) // Agent access
-            assertEquals("agent", settings.category)
-            scene.click(347f, 285f) // Test local mods
-            assertEquals(setOf(READ, IMPORT, TOGGLE, VERSION), settings.agent.permissions)
-            scene.click(520f, 323f) // Create is unavailable in one profile
-            assertFalse(CREATE in settings.agent.permissions)
-            scene.click(330f, 213f) // All profiles
-            scene.click(520f, 323f)
-            assertTrue(CREATE in settings.agent.permissions)
-            assertFalse(DELETE in settings.agent.permissions)
-            scene.click(520f, 381f)
-            assertTrue(DELETE in settings.agent.permissions)
-            scene.click(550f, 285f) // Clear
-            assertTrue(settings.agent.permissions.isEmpty())
-            assertFalse(scene.model.agent.status.value.active)
+        DialogScene("page=settings&cat=game", width = 760, height = 860).use { d ->
+            fun labels(vararg permissions: Permission) = permissions.map { it.label }.toSet()
+            val preset = labels(READ, IMPORT, TOGGLE, VERSION)
+            d.click("Agent access")
+            assertEquals(emptySet(), d.checked())
+            d.click("Test local mods")
+            assertEquals(preset, d.checked())
+            // One profile cannot grant what reaches all of them.
+            d.click(CREATE.label)
+            assertEquals(preset, d.checked())
+            d.click("All profiles")
+            assertEquals(preset, d.checked())
+            d.click(CREATE.label)
+            d.click(DELETE.label)
+            assertEquals(preset + labels(CREATE, DELETE), d.checked())
+            // The session would get exactly what the page shows.
+            assertEquals(d.checked(), d.model.ui.settings.agent.permissions.map { it.label }.toSet())
+            d.click("Clear")
+            assertEquals(emptySet(), d.checked())
+            assertFalse(d.model.agent.status.value.active)
         }
     }
 

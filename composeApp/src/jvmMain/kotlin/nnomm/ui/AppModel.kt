@@ -289,7 +289,10 @@ class AppModel(
             }
             event.key == Key.Slash && !typing && ui.overlay == null ->
                 searchFocus[ui.page]?.invoke() ?: return false
-            ui.overlay == null && !typing && ui.dismissMenu == null && ui.pageKeysEnabled ->
+            ui.overlay == null &&
+                !typing &&
+                ui.dismissMenu == null &&
+                (ui.pageKeysEnabled() || ui.libraryTableFocused) ->
                 return pageKeys[ui.page]?.invoke(event) ?: false
             else -> return false
         }

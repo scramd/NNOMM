@@ -59,6 +59,14 @@ fun AppShell(model: AppModel) {
     val rootFocus = remember { FocusRequester() }
     var shellCoords by remember { mutableStateOf<androidx.compose.ui.layout.LayoutCoordinates?>(null) }
     LaunchedEffect(model) { rootFocus.requestFocus() }
+    // A control that goes away takes the focus with it. The page has its keys then too.
+    val inputMode = LocalFocusMode.current
+    var shellFocused by remember { mutableStateOf(false) }
+    // A second key can arrive after Tab but before recomposition. Read focus at dispatch.
+    DisposableEffect(ui, inputMode) {
+        ui.pageKeysEnabled = { shellFocused || !inputMode.hasFocus }
+        onDispose { ui.pageKeysEnabled = { false } }
+    }
     CompositionLocalProvider(
         LocalApp provides model,
         LocalOptionalApp provides model,
@@ -107,7 +115,7 @@ fun AppShell(model: AppModel) {
                         if (at != null && !shell.localBoundingBoxOf(field).contains(at)) rootFocus.requestFocus()
                     }
                 }
-                .onFocusChanged { ui.pageKeysEnabled = it.isFocused }
+                .onFocusChanged { shellFocused = it.isFocused }
                 .focusable()
                 .dragAndDropTarget({ it.dragData() is DragData.FilesList }, dropTarget)
         ) {
@@ -123,7 +131,7 @@ fun AppShell(model: AppModel) {
                 AgentBanner(model)
                 Row(Modifier.weight(1f).fillMaxWidth()) {
                     Box(Modifier.fillMaxHeight()) {
-                        Sidebar(model, narrow, sideWidth)
+                        Sidebar(model, narrow, sideWidth, focusShell = { rootFocus.requestFocus() })
                         if (!narrow) PaneEdge(Pane.Sidebar, sideWidth)
                     }
                     Box(Modifier.weight(1f).fillMaxHeight()) {
@@ -326,7 +334,7 @@ private fun Nav(
 }
 
 @Composable
-private fun Sidebar(model: AppModel, narrow: Boolean, width: Dp) {
+private fun Sidebar(model: AppModel, narrow: Boolean, width: Dp, focusShell: () -> Unit) {
     val s by
         remember(model) {
                 model.store.state
@@ -343,6 +351,13 @@ private fun Sidebar(model: AppModel, narrow: Boolean, width: Dp) {
             .collectAsState(model.store.state.value)
     val ui = model.ui
     val c = LocalNnTheme.current.colors
+    val inputMode = LocalFocusMode.current
+    // After a click the opened page has the keys. With the keyboard, focus stays on the control, so
+    // that Tab goes on from there.
+    fun go(page: Page) {
+        ui.go(page)
+        if (!inputMode.keyboard) focusShell()
+    }
     var menu by remember { mutableStateOf<String?>(null) }
     val dismiss = {
         menu = null
@@ -382,7 +397,7 @@ private fun Sidebar(model: AppModel, narrow: Boolean, width: Dp) {
             ),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        Nav("Browse", NnIcons.browse, narrow, ui.page == Page.Browse) { ui.go(Page.Browse) }
+        Nav("Browse", NnIcons.browse, narrow, ui.page == Page.Browse) { go(Page.Browse) }
         Nav(
             "Library",
             NnIcons.library,
@@ -390,10 +405,10 @@ private fun Sidebar(model: AppModel, narrow: Boolean, width: Dp) {
             ui.page == Page.Library,
             updates(s).size.takeIf { it > 0 }?.toString(),
         ) {
-            ui.go(Page.Library)
+            go(Page.Library)
         }
         if (model.showServers())
-            Nav("Servers", NnIcons.server, narrow, ui.page == Page.Servers) { ui.go(Page.Servers) }
+            Nav("Servers", NnIcons.server, narrow, ui.page == Page.Servers) { go(Page.Servers) }
         if (profilesShown) {
             RightClickMenu({ profileListItems(model) }) {
             Row(
@@ -691,7 +706,7 @@ private fun Sidebar(model: AppModel, narrow: Boolean, width: Dp) {
                 }
                 }
         }
-        Nav("Settings", NnIcons.gear, narrow, ui.page == Page.Settings) { ui.go(Page.Settings) }
+        Nav("Settings", NnIcons.gear, narrow, ui.page == Page.Settings) { go(Page.Settings) }
     }
 }
 
