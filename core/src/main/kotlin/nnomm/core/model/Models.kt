@@ -164,6 +164,12 @@ data class Pack(
 )
 
 @Serializable
+enum class GamePlatform {
+    WINDOWS,
+    LINUX_NATIVE,
+}
+
+@Serializable
 data class GameInfo(
     val folder: String? = null,
     val version: String? = null,
@@ -175,6 +181,7 @@ data class GameInfo(
     val changedLoaderBinaries: List<String> = emptyList(),
     val foreignLoaderBinaries: List<String> = emptyList(),
     val loaderRecoveryPending: Boolean = false,
+    val platform: GamePlatform = GamePlatform.WINDOWS,
 )
 
 @Serializable

@@ -336,7 +336,8 @@ private fun isGameTarget(path: Path): Boolean =
     generateSequence(path.toAbsolutePath()) { it.parent }
         .any {
             it.fileName?.toString().equals("BepInEx", true) ||
-                it.resolve("NuclearOption.exe").isRegularFile()
+                it.resolve(WINDOWS_GAME_EXE).isRegularFile() ||
+                it.resolve(LINUX_GAME_EXE).isRegularFile()
         }
 
 internal fun recoveryPath(journals: Path, journal: Path, tx: DiskTransaction): Path {

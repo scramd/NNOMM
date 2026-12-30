@@ -230,3 +230,8 @@ count all store/recovery use. Linux choosers use Swing; Windows still uses FileK
 
 - In a sandbox with a large mod store and recovery copies, open Settings > Storage. While the estimate is running, replace a local DLL and drop another DLL. Check that each action is acknowledged immediately and that the scan resumes after the changes. Verify the bytes in the sandbox plugins folder. There should be no file-in-use error during the swap.
 - Repeat a drop while it is pending. Check for one import and a notice about the duplicate. Confirm that a failed copy allows a retry, and that Undo restores the previous DLL. For slow operations check the queue, processing and game-folder timings in the sandbox log.
+
+
+## Native Linux and Proton support
+
+- `detectGameExecutable` accepts `NuclearOption.exe` (Windows/Proton) and `NuclearOption.x86_64` (native Linux), and `findGameFolder` keeps the Windows Steam registry + `libraryfolders.vdf` lookup unchanged while adding Linux Steam discovery. Verify on Windows that Steam discovery, FirstStart folder picking, BepInEx 5.4.23.4 Windows install/repair/removal, and Play without mods (`doorstop_config.ini`) behave unchanged.

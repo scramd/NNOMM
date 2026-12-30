@@ -1930,13 +1930,15 @@ class AppStore(initial: AppState, val io: AppIo, scope: CoroutineScope? = null) 
 
     /**
      * The game folder chosen in Settings. Like at first start, a folder without NuclearOption.exe
-     * is refused, and NNOMM offers to take over the mods that are already in the folder.
+     * or NuclearOption.x86_64 is refused, and NNOMM offers to take over the mods that are already
+     * in the folder.
      */
     fun chooseGameFolder(folder: String) {
         background {
-            val exe = java.nio.file.Path.of(folder).resolve("NuclearOption.exe")
-            if (!diskAwait { java.nio.file.Files.isRegularFile(exe) }) {
-                toast("This folder has no NuclearOption.exe. Choose the folder of Nuclear Option.")
+            if (!diskAwait { nnomm.core.io.real.hasGameExecutable(java.nio.file.Path.of(folder)) }) {
+                toast(
+                    "This folder has no NuclearOption.exe or NuclearOption.x86_64. Choose the folder of Nuclear Option."
+                )
                 return@background
             }
             setSetting("gamePath", JsonPrimitive(folder))

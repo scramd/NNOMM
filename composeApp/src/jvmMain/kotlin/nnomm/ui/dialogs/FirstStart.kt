@@ -32,8 +32,8 @@ class FirstStart(private val model: AppModel) : Overlay {
             try {
                 val result =
                     withContext(Dispatchers.IO) {
-                        require(Files.isRegularFile(Path.of(folder).resolve("NuclearOption.exe"))) {
-                            "Choose a folder containing NuclearOption.exe."
+                        require(nnomm.core.io.real.hasGameExecutable(Path.of(folder))) {
+                            "Choose a folder containing NuclearOption.exe or NuclearOption.x86_64."
                         }
                         val info = model.store.io.gameFolder.inspect(folder)
                         fun count(location: String): Int {
@@ -108,7 +108,11 @@ class FirstStart(private val model: AppModel) : Overlay {
                         else game.version?.takeUnless { it == "unknown" }?.let { "Nuclear Option $it" } ?: "Game version is unknown",
                         if (model.ui.mock == "first" && game.folder != null && !game.folderMissing)
                             "D:\\SteamLibrary\\steamapps\\common\\Nuclear Option"
-                        else game.folder ?: "Choose the folder containing NuclearOption.exe.",
+                        else
+                            game.folder
+                                ?: if (System.getProperty("os.name").startsWith("Linux", true))
+                                    "Choose the folder containing NuclearOption.x86_64 or NuclearOption.exe."
+                                else "Choose the folder containing NuclearOption.exe.",
                     ) {
                         Button(
                             if (game.folder == null || game.folderMissing) "Choose folder" else "Choose another folder",

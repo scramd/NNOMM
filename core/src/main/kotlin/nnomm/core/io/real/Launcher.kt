@@ -9,14 +9,20 @@ import kotlinx.coroutines.sync.*
 import nnomm.core.io.*
 import nnomm.core.model.*
 
+internal fun isGameExecutableName(name: String): Boolean =
+    name.equals(WINDOWS_GAME_EXE, true) ||
+        name == "NuclearOption" ||
+        name == LINUX_GAME_EXE
+
 private fun isGameProcess(p: ProcessHandle): Boolean =
     p.info().command().orElse("").substringAfterLast('/').substringAfterLast('\\').let {
-        it.equals("NuclearOption.exe", true) ||
-            it == "NuclearOption" ||
+        isGameExecutableName(it) ||
             p.info().arguments().orElse(emptyArray()).any { arg ->
                 arg.substringAfterLast('/')
                     .substringAfterLast('\\')
-                    .equals("NuclearOption.exe", true)
+                    .let { base ->
+                        base.equals(WINDOWS_GAME_EXE, true) || base == LINUX_GAME_EXE
+                    }
             }
     }
 
@@ -29,16 +35,16 @@ internal fun gameProcessRunning(): Boolean =
  */
 /**
  * Only the game itself may be stopped: its own executable, or Wine/Proton running it. Detection
- * above also accepts any process that names NuclearOption.exe as an argument (an editor, a tool),
- * which must never be killed.
+ * above also accepts any process that names NuclearOption.exe or NuclearOption.x86_64 as an
+ * argument (an editor, a tool), which must never be killed.
  */
 private fun isGameToStop(p: ProcessHandle): Boolean {
     val exe = p.info().command().orElse("").substringAfterLast('/').substringAfterLast('\\')
-    if (exe.equals("NuclearOption.exe", true) || exe == "NuclearOption") return true
+    if (isGameExecutableName(exe)) return true
     return exe.startsWith("wine", true) &&
         p.info().arguments().orElse(emptyArray()).firstOrNull()
             ?.substringAfterLast('/')?.substringAfterLast('\\')
-            ?.equals("NuclearOption.exe", true) == true
+            ?.equals(WINDOWS_GAME_EXE, true) == true
 }
 
 private fun gameProcesses() = ProcessHandle.allProcesses().use { all -> all.filter(::isGameToStop).toList() }
@@ -59,50 +65,82 @@ private suspend fun stopTargets(targets: List<ProcessHandle>, graceMs: Long): Bo
         targets.none { it.isAlive }
     }
 
+private fun canonicalKey(path: Path): Path =
+    runCatching { path.toRealPath() }.getOrElse { path.toAbsolutePath().normalize() }
+
+private fun steamLibraries(steam: Path): List<Path> {
+    val vdf =
+        listOf(
+                steam.resolve("steamapps/libraryfolders.vdf"),
+                steam.resolve("config/libraryfolders.vdf"),
+            )
+            .firstOrNull { it.isRegularFile() }
+    val libs =
+        vdf?.let {
+                runCatching { it.readText() }.getOrNull()
+            }
+            ?.let {
+                Regex("\"path\"\\s+\"(.+?)\"")
+                    .findAll(it)
+                    .map { m -> Path.of(m.groupValues[1].replace("\\\\", "/")) }
+                    .toList()
+            }
+            .orEmpty() + steam
+    return libs.distinctBy(::canonicalKey)
+}
+
+internal fun defaultLinuxSteamRoots(userHome: String = System.getProperty("user.home")): List<Path> =
+    listOf(
+        Path.of(userHome, ".steam/steam"),
+        Path.of(userHome, ".local/share/Steam"),
+        Path.of(userHome, ".var/app/com.valvesoftware.Steam/.local/share/Steam"),
+        Path.of(userHome, "snap/steam/common/.local/share/Steam"),
+    )
+
 /**
- * Windows Steam-library search retained from NOMM's Paths.kt (MIT, 3dacae5). Other OSes use the
- * setting.
+ * Steam-library search on Windows (from NOMM's Paths.kt, MIT, 3dacae5) and standard Linux Steam
+ * installs (native, Flatpak, Snap).
  */
-suspend fun findGameFolder(settings: SettingsValues): String? =
+suspend fun findGameFolder(
+    settings: SettingsValues,
+    osName: String = System.getProperty("os.name"),
+    linuxSteamRoots: List<Path> = defaultLinuxSteamRoots(),
+): String? =
     withContext(Dispatchers.IO) {
         settings.general["gamePath"]
             ?.content
-            ?.takeIf { it.isNotBlank() && Path.of(it).resolve("NuclearOption.exe").isRegularFile() }
+            ?.takeIf { it.isNotBlank() && hasGameExecutable(Path.of(it)) }
             ?.let {
                 return@withContext it
             }
-        if (!System.getProperty("os.name").startsWith("Windows", true)) return@withContext null
-        val process =
-            ProcessBuilder("reg", "query", "HKCU\\Software\\Valve\\Steam", "/v", "SteamPath")
-                .start()
-        if (!process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) {
-            process.destroyForcibly()
-            return@withContext null
+        if (osName.startsWith("Windows", true)) {
+            val process =
+                ProcessBuilder("reg", "query", "HKCU\\Software\\Valve\\Steam", "/v", "SteamPath")
+                    .start()
+            if (!process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) {
+                process.destroyForcibly()
+                return@withContext null
+            }
+            val text = process.inputStream.bufferedReader().use { it.readText() }
+            val steam =
+                Regex("SteamPath\\s+REG_SZ\\s+(.*)").find(text)?.groupValues?.get(1)?.trim()?.let {
+                    Path.of(it)
+                } ?: return@withContext null
+            return@withContext steamLibraries(steam)
+                .map { it.resolve("steamapps/common/Nuclear Option") }
+                .firstOrNull { hasGameExecutable(it) }
+                ?.toString()
         }
-        val text = process.inputStream.bufferedReader().use { it.readText() }
-        val steam =
-            Regex("SteamPath\\s+REG_SZ\\s+(.*)").find(text)?.groupValues?.get(1)?.trim()?.let {
-                Path.of(it)
-            } ?: return@withContext null
-        val vdf =
-            listOf(
-                    steam.resolve("steamapps/libraryfolders.vdf"),
-                    steam.resolve("config/libraryfolders.vdf"),
-                )
-                .firstOrNull { it.isRegularFile() }
-        val libs =
-            vdf?.readText()
-                ?.let {
-                    Regex("\"path\"\\s+\"(.+?)\"")
-                        .findAll(it)
-                        .map { m -> Path.of(m.groupValues[1].replace("\\\\", "/")) }
-                        .toList()
-                }
-                .orEmpty() + steam
-        libs
-            .map { it.resolve("steamapps/common/Nuclear Option") }
-            .firstOrNull { it.resolve("NuclearOption.exe").isRegularFile() }
-            ?.toString()
+        if (osName.startsWith("Linux", true)) {
+            val roots = linuxSteamRoots.filter { it.isDirectory() }.distinctBy(::canonicalKey)
+            return@withContext roots
+                .flatMap(::steamLibraries)
+                .distinctBy(::canonicalKey)
+                .map { it.resolve("steamapps/common/Nuclear Option") }
+                .firstOrNull { hasGameExecutable(it) }
+                ?.toString()
+        }
+        null
     }
 
 class RealGameLauncher(
@@ -190,8 +228,14 @@ class RealGameLauncher(
         if (newlyFailed.isNotEmpty()) {
             announcedRestoreFailures += failedKeys.keys
             val folders = if (newlyFailed.size == 1) "that game folder" else "those game folders"
+            val configLabel =
+                newlyFailed
+                    .mapNotNull { runCatching { restores.read(it)["path"] }.getOrNull() }
+                    .map { Path.of(it).fileName.toString() }
+                    .distinct()
+                    .singleOrNull() ?: "doorstop_config.ini"
             notice(
-                "NNOMM could not turn the mods back on in doorstop_config.ini in ${newlyFailed.joinToString()}. Close programs that use $folders; NNOMM tries again."
+                "NNOMM could not turn the mods back on in $configLabel in ${newlyFailed.joinToString()}. Close programs that use $folders; NNOMM tries again."
             )
         }
         return failure
@@ -207,6 +251,7 @@ class RealGameLauncher(
             if (restore["changed"] == "false") restores.write(game, restore + ("changed" to "true"))
             writeDoorstop(path, bytes)
         }
+        if (path.fileName?.toString() == "run_bepinex.sh") ensureExecutable(path)
         restores.clear(game)
     }
 
@@ -231,32 +276,41 @@ class RealGameLauncher(
             mutex.withLock {
                 require(!detect() && !flow.value) { "Nuclear Option is already running." }
                 val game = Path.of(requireNotNull(state.game.folder)).toRealPath()
-                safe(game, "NuclearOption.exe")
+                val (_, platform) =
+                    requireNotNull(detectGameExecutable(game)) {
+                        "$WINDOWS_GAME_EXE or $LINUX_GAME_EXE was not found in $game"
+                    }
                 // Recover an interrupted vanilla launch before deriving this launch mode.
                 tryRestoreDoorstop(game)?.let { throw DoorstopSettingsFailure(it) }
-                val ini = safe(game, "doorstop_config.ini")
+                val configFile = safe(game, loaderConfigName(platform))
                 try {
                     DoorstopLocks.locked(game) {
-                        if (withoutMods && ini.exists()) {
+                        if (withoutMods && configFile.exists()) {
                             try {
                                 val bytes =
                                     try {
-                                        readDoorstop(ini)
+                                        readDoorstop(configFile)
                                     } catch (e: java.io.IOException) {
                                         throw DoorstopSettingsFailure(e)
                                     }
                                 val disabled =
-                                    DoorstopIni.read(bytes).setEnabled(false, includeLegacy = true)
+                                    if (platform == GamePlatform.LINUX_NATIVE)
+                                        RunBepInExScript.read(bytes).setEnabled(false)
+                                    else
+                                        DoorstopIni.read(bytes)
+                                            .setEnabled(false, includeLegacy = true)
                                 restores.write(
                                     game,
                                     mapOf(
-                                        "path" to ini.toString(),
+                                        "path" to configFile.toString(),
                                         "bytes" to
                                             java.util.Base64.getEncoder().encodeToString(bytes),
                                         "changed" to "false",
                                     ),
                                 )
-                                writeDoorstop(ini, disabled)
+                                writeDoorstop(configFile, disabled)
+                                if (platform == GamePlatform.LINUX_NATIVE)
+                                    ensureExecutable(configFile)
                                 restores.write(
                                     game,
                                     restores.read(game) +

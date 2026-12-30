@@ -158,7 +158,7 @@ private constructor(
                                 initial.firstStart.complete &&
                                 initial.installed.isEmpty() &&
                                 folder != null &&
-                                Path.of(folder).resolve("NuclearOption.exe").isRegularFile() &&
+                                hasGameExecutable(Path.of(folder)) &&
                                 game.canAutomaticallyTakeOver(folder)
                         )
                             game.takeOver(folder)
@@ -189,10 +189,16 @@ private constructor(
                     if (
                         System.getProperty("os.name").startsWith("Linux") &&
                             loaded.game.loaderPresent
-                    )
-                        notice(
-                            "For mods under Proton, set WINEDLLOVERRIDES=\"winhttp.dll=n,b\" %command% in this game's Steam launch options."
-                        )
+                    ) {
+                        if (loaded.game.platform == GamePlatform.LINUX_NATIVE)
+                            notice(
+                                "For mods on native Linux, set ./run_bepinex.sh %command% in this game's Steam launch options."
+                            )
+                        else
+                            notice(
+                                "For mods under Proton, set WINEDLLOVERRIDES=\"winhttp.dll=n,b\" %command% in this game's Steam launch options."
+                            )
+                    }
                     val packs = RealPacks(home, mods, client)
                     app =
                         AppStore(

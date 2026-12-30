@@ -173,9 +173,8 @@ class RealGameFolder(
 
     private fun root(folder: String): Path =
         Path.of(folder).toRealPath().also {
-            safe(it, "NuclearOption.exe")
-            require(it.resolve("NuclearOption.exe").isRegularFile()) {
-                "NuclearOption.exe was not found in $folder"
+            require(detectGameExecutable(it) != null) {
+                "$WINDOWS_GAME_EXE or $LINUX_GAME_EXE was not found in $folder"
             }
         }
 
@@ -206,9 +205,10 @@ class RealGameFolder(
 
     override suspend fun inspect(folder: String): GameInfo =
         withContext(Dispatchers.IO) {
-            if (!Path.of(folder).resolve("NuclearOption.exe").isRegularFile())
+            if (!hasGameExecutable(Path.of(folder)))
                 return@withContext GameInfo(folder = folder, folderMissing = true)
             val game = root(folder)
+            val platform = detectGameExecutable(game)?.second ?: GamePlatform.WINDOWS
             val dll = safe(game, "BepInEx/core/BepInEx.dll")
             val present = dll.isRegularFile()
             val loaderVersion =
@@ -262,6 +262,7 @@ class RealGameFolder(
                             game,
                             unknownBlocks = true,
                         ),
+                platform = platform,
             )
         }
 
@@ -1339,18 +1340,21 @@ class RealGameFolder(
     private fun ownedHashes(game: Path): Map<String, String> =
         loaderOwnership(game).read()?.takeIf { it.gameRoot == game.toString() }?.hashes.orEmpty()
 
+    private fun isLoaderConfig(name: String) =
+        name == "doorstop_config.ini" || name == "run_bepinex.sh"
+
     private fun verifiedOwnership(game: Path): Map<String, String> {
         val hashes = ownedHashes(game)
         return hashes.filter { (name, hash) ->
             val target = safe(game, name)
-            if (name == "doorstop_config.ini" && DoorstopRestores(home).read(game).isNotEmpty())
+            if (isLoaderConfig(name) && DoorstopRestores(home).read(game).isNotEmpty())
                 true // Our temporary disabled bytes are not a player edit.
             else target.exists() && readLoaderHash(target) == hash
         }
     }
 
     private fun isLoaderBinary(name: String) =
-        name == "winhttp.dll" || name.startsWith("BepInEx/core/")
+        name == "winhttp.dll" || name == "libdoorstop.so" || name.startsWith("BepInEx/core/")
 
     private fun changedLoaderBinaries(game: Path): List<String> {
         val ownership =
@@ -1369,7 +1373,14 @@ class RealGameFolder(
 
     // Use the same presence set for Repair and removal, including unknown core files.
     private fun loaderFiles(game: Path): List<String> =
-        listOf("doorstop_config.ini", "winhttp.dll", "BepInEx/core")
+        listOf(
+                "doorstop_config.ini",
+                "winhttp.dll",
+                "run_bepinex.sh",
+                "libdoorstop.so",
+                ".doorstop_version",
+                "BepInEx/core",
+            )
             .flatMap { name ->
                 val path = safe(game, name)
                 if (path.isDirectory())
@@ -1529,17 +1540,18 @@ class RealGameFolder(
             }
             try {
                 val actual =
-                    if (relative == "doorstop_config.ini") {
+                    if (isLoaderConfig(relative)) {
                         java.security.MessageDigest.getInstance("SHA-256")
                             .digest(readDoorstop(target))
                             .joinToString("") { "%02x".format(it) }
                     } else readLoaderHash(target)
                 if (actual == hash) {
+                    if (relative == "run_bepinex.sh") ensureExecutable(target)
                     if (relative !in pending.unowned) names[relative] = hash
                 } else {
                     if (failure == null)
                         failure =
-                            if (relative == "doorstop_config.ini")
+                            if (isLoaderConfig(relative))
                                 DoorstopSettingsFailure(AccessDeniedException(target.toString()))
                             else AccessDeniedException(target.toString())
                 }
@@ -1548,7 +1560,7 @@ class RealGameFolder(
             } catch (e: java.io.IOException) {
                 unreadable[relative] = hash
                 val problem =
-                    if (relative == "doorstop_config.ini") DoorstopSettingsFailure(e)
+                    if (isLoaderConfig(relative)) DoorstopSettingsFailure(e)
                     else AccessDeniedException(target.toString()).apply { initCause(e) }
                 if (failure == null) failure = problem else failure.addSuppressed(problem)
             }
@@ -1608,7 +1620,7 @@ class RealGameFolder(
                             try {
                                 target.exists() &&
                                     readLoaderHash(target) == verified[name] &&
-                                    !(name == "doorstop_config.ini" &&
+                                    !(isLoaderConfig(name) &&
                                         DoorstopRestores(home).read(game).isNotEmpty())
                             } catch (_: java.io.IOException) {
                                 false
@@ -1678,13 +1690,21 @@ class RealGameFolder(
                     // The caller shows this message once; a notice here would show it twice.
                     throw LoaderRepairRefused(message)
                 }
+                val platform = info.platform
+                val configName = loaderConfigName(platform)
                 val v =
-                    ModVersion(
-                        "5.4.23.4",
-                        hash = "f881201b79da03e513bf97cdf39607ffa7f9e0d31a519b1aeeca8eb60f8309e7",
-                        downloadUrl =
-                            "https://github.com/BepInEx/BepInEx/releases/download/v5.4.23.4/BepInEx_win_x64_5.4.23.4.zip",
-                    )
+                    if (platform == GamePlatform.LINUX_NATIVE)
+                        ModVersion(
+                            "5.4.23.4",
+                            hash = BEPINEX_LINUX_X64_SHA256,
+                            downloadUrl = BEPINEX_LINUX_X64_URL,
+                        )
+                    else
+                        ModVersion(
+                            "5.4.23.4",
+                            hash = BEPINEX_WIN_X64_SHA256,
+                            downloadUrl = BEPINEX_WIN_X64_URL,
+                        )
                 val transfer =
                     try {
                         downloader.download(CatalogMod("bepinex", "BepInEx"), v) {}
@@ -1694,10 +1714,13 @@ class RealGameFolder(
                         throw LoaderDownloadFailure(e)
                     }
                 val downloaded = Path.of(transfer.path)
-                val staging = Files.createTempDirectory(home.resolve("staging"), "loader-")
+                val stagingRoot = home.resolve("staging").also { Files.createDirectories(it) }
+                val staging = Files.createTempDirectory(stagingRoot, "loader-")
                 try {
                     unpack(downloaded, staging)
                     require(staging.resolve("BepInEx/core/BepInEx.dll").isRegularFile())
+                    if (platform == GamePlatform.LINUX_NATIVE)
+                        ensureExecutable(staging.resolve("run_bepinex.sh"))
                     DoorstopLocks.locked(game) {
                         val pendingRestore = DoorstopRestores(home).read(game).isNotEmpty()
                         val replacements = mutableListOf<Pair<Path, Path>>()
@@ -1720,23 +1743,23 @@ class RealGameFolder(
                                     val wasOwned = relative in ownedNames
                                     if (
                                         (!dest.exists() || (repair && wasOwned)) &&
-                                            !(relative == "doorstop_config.ini" &&
+                                            !(relative == configName &&
                                                 (dest.exists() || pendingRestore))
                                     )
                                         replacements += dest to src
                                 }
                         }
-                        val doorstop = safe(game, "doorstop_config.ini")
+                        val doorstop = safe(game, configName)
                         val unowned =
-                            if (doorstop.exists() && "doorstop_config.ini" !in ownedNames)
-                                setOf("doorstop_config.ini")
+                            if (doorstop.exists() && configName !in ownedNames)
+                                setOf(configName)
                             else emptySet()
                         val originalDoorstopHash =
                             if (
                                 repair &&
                                     doorstop.exists() &&
                                     !pendingRestore &&
-                                    "doorstop_config.ini" !in changedOwned
+                                    configName !in changedOwned
                             ) {
                                 try {
                                     readLoaderHash(doorstop)
@@ -1749,32 +1772,50 @@ class RealGameFolder(
                             repair &&
                                 !pendingRestore &&
                                 doorstop.exists() &&
-                                "doorstop_config.ini" !in changedOwned
+                                configName !in changedOwned
                         ) {
-                            val config =
+                            val bytes =
                                 try {
-                                    // Strict decoding happens before any loader replacement is
-                                    // committed.
-                                    DoorstopIni.read(readDoorstop(doorstop))
+                                    readDoorstop(doorstop)
                                 } catch (e: java.io.IOException) {
                                     throw DoorstopSettingsFailure(e)
                                 }
-                            if (!config.healthy || config.explicitlyDisabled) {
-                                val restored = staging.resolve("restored-doorstop.ini")
-                                if (!config.healthy) {
-                                    Files.copy(
-                                        staging.resolve("doorstop_config.ini"),
-                                        restored,
-                                        StandardCopyOption.REPLACE_EXISTING,
-                                    )
-                                    replacedDoorstop = true
-                                } else Files.write(restored, config.setEnabled(true))
-                                replacements.add(0, doorstop to restored)
+                            if (platform == GamePlatform.LINUX_NATIVE) {
+                                val script = RunBepInExScript.read(bytes)
+                                if (!script.healthy || script.explicitlyDisabled) {
+                                    val restored = staging.resolve("restored-run_bepinex.sh")
+                                    if (!script.healthy) {
+                                        Files.copy(
+                                            staging.resolve("run_bepinex.sh"),
+                                            restored,
+                                            StandardCopyOption.REPLACE_EXISTING,
+                                        )
+                                        replacedDoorstop = true
+                                    } else Files.write(restored, script.setEnabled(true))
+                                    ensureExecutable(restored)
+                                    replacements.add(0, doorstop to restored)
+                                }
+                            } else {
+                                // Strict decoding happens before any loader replacement is
+                                // committed.
+                                val config = DoorstopIni.read(bytes)
+                                if (!config.healthy || config.explicitlyDisabled) {
+                                    val restored = staging.resolve("restored-doorstop.ini")
+                                    if (!config.healthy) {
+                                        Files.copy(
+                                            staging.resolve("doorstop_config.ini"),
+                                            restored,
+                                            StandardCopyOption.REPLACE_EXISTING,
+                                        )
+                                        replacedDoorstop = true
+                                    } else Files.write(restored, config.setEnabled(true))
+                                    replacements.add(0, doorstop to restored)
+                                }
                             }
                         }
-                        // Keep the INI first so a refused settings move cannot change
+                        // Keep the config file first so a refused settings move cannot change
                         // loader binaries.
-                        // This also covers creating a missing INI, which the archive walk adds
+                        // This also covers creating a missing config, which the archive walk adds
                         // in file-system order.
                         val doorstopIndex = replacements.indexOfFirst { it.first == doorstop }
                         if (doorstopIndex > 0)
@@ -1843,13 +1884,15 @@ class RealGameFolder(
                         }
                         // A recovered batch may contain promoted and rolled-back files.
                         finishLoaderOwnership(game, requireAll = true)?.let { throw it }
+                        if (platform == GamePlatform.LINUX_NATIVE)
+                            ensureExecutable(safe(game, "run_bepinex.sh"))
                         if (replacedDoorstop)
                             notice(
-                                "Replaced the damaged mod loader settings with the shipped defaults. Your previous doorstop_config.ini was kept in recovery in the game folder (.nnomm/recovery)."
+                                "Replaced the damaged mod loader settings with the shipped defaults. Your previous $configName was kept in recovery in the game folder (.nnomm/recovery)."
                             )
                         if (repair && pendingRestore)
                             notice(
-                                "NNOMM is still putting back doorstop_config.ini from Play without mods. Close programs that use the game folder, then use Repair again."
+                                "NNOMM is still putting back $configName from Play without mods. Close programs that use the game folder, then use Repair again."
                             )
                     }
                 } finally {
