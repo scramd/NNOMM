@@ -143,11 +143,20 @@ internal fun localModId(input: Path, hash: String): String =
         "-" +
         hash.take(8)
 
-class RealModStore(
+class RealModStore
+internal constructor(
     val home: Path,
-    private val catalogStorePath: String? = null,
-    private val catalog: () -> List<CatalogMod> = { emptyList() },
+    private val catalogStorePath: String?,
+    /** Milliseconds, for Undo protection only. Recovery copies compare with file times. */
+    private val undoClock: () -> Long,
+    private val catalog: () -> List<CatalogMod>,
 ) : ModStore {
+    constructor(
+        home: Path,
+        catalogStorePath: String? = null,
+        catalog: () -> List<CatalogMod> = { emptyList() },
+    ) : this(home, catalogStorePath, System::currentTimeMillis, catalog)
+
     private val mutex = Mutex()
     private var storeRoot =
         Path.of(catalogStorePath?.takeIf { it.isNotBlank() } ?: home.resolve("mods").toString())
@@ -365,7 +374,7 @@ class RealModStore(
     override suspend fun put(id: String, version: String, file: DownloadedFile) =
         withContext(Dispatchers.IO) {
             mutex.withLock {
-                undoUntil[id] = System.currentTimeMillis() + 9000
+                undoUntil[id] = undoClock() + 9000
                 val source = Path.of(file.path)
                 val target = version(id, version)
                 // Invalidate replaceability before any payload mutation. An interrupted put
@@ -418,13 +427,13 @@ class RealModStore(
                 val record = PayloadProvenance(file.origin, verifiedHash, hashPayload(target))
                 provenance(id, version).write(record)
                 if (verifiedHash != null) registryPayload(id, version).write(record)
-                undoUntil[id] = System.currentTimeMillis() + 9000
+                undoUntil[id] = undoClock() + 9000
             }
         }
 
     override fun protect(ids: Set<String>) {
         synchronized(undoUntil) {
-            ids.forEach { undoUntil[it] = System.currentTimeMillis() + 9000 }
+            ids.forEach { undoUntil[it] = undoClock() + 9000 }
         }
     }
 
@@ -433,7 +442,7 @@ class RealModStore(
             // Logical removal only. Payloads stay available for Undo and live-game reconciliation.
             ids.forEach {
                 component(it)
-                undoUntil[it] = System.currentTimeMillis() + 9000
+                undoUntil[it] = undoClock() + 9000
             }
         }
 
@@ -577,7 +586,7 @@ class RealModStore(
                         versions.filter {
                             it.name !in referenced &&
                                 m?.source != ModSource.LOCAL &&
-                                ((undoUntil[dir.name] ?: 0) < System.currentTimeMillis()) &&
+                                ((undoUntil[dir.name] ?: 0) < undoClock()) &&
                                 clearable(dir.name, it.name, coroutineContext.job)
                         }
                     spare.drop(if (m == null) 0 else keepOld)
@@ -688,7 +697,7 @@ class RealModStore(
                 val state = current()
                 unused(state).forEach { path ->
                     synchronized(undoUntil) {
-                        if ((undoUntil[path.parent.name] ?: 0) < System.currentTimeMillis())
+                        if ((undoUntil[path.parent.name] ?: 0) < undoClock())
                             deleteTree(path)
                     }
                 }

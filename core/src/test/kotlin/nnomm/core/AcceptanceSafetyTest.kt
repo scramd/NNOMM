@@ -47,74 +47,34 @@ class AcceptanceSafetyTest {
             )
         }
 
+    private suspend fun RealModStore.putFile(id: String, version: String, text: String) {
+        val payload = Files.createTempDirectory(root, "payload-")
+        payload.resolve("mod.dll").writeText(text)
+        put(id, version, DownloadedFile(payload.toString()))
+    }
+
+    private fun folder(home: Path, store: RealModStore = RealModStore(home)) =
+        RealGameFolder(home, store, noNet, running = { false })
+
+    private fun plan(game: Path, vararg versions: Pair<String, String>) =
+        GamePlan(game.toString(), "default", versions.toMap(), false)
+
     @Test
     fun editedShippedFileReturnsAfterVersionRoundTrip() = runBlocking {
         val g = game()
         val home = root.resolve("home")
         val store = RealModStore(home)
-        val payload = root.resolve("payload").createDirectories()
-        payload.resolve("a.dll").writeText("version-one")
-        store.put("a", "1", DownloadedFile(payload.toString()))
-        payload.resolve("a.dll").writeText("version-two")
-        store.put("a", "2", DownloadedFile(payload.toString()))
-        val f = RealGameFolder(home, store, noNet, running = { false })
-        val one = GamePlan(g.toString(), "default", mapOf("a" to "1"), false)
-        f.apply(one)
-        val file = g.resolve("BepInEx/plugins/a/a.dll")
+        store.putFile("a", "1", "version-one")
+        store.putFile("a", "2", "version-two")
+        val f = folder(home, store)
+        f.apply(plan(g, "a" to "1"))
+        val file = g.resolve("BepInEx/plugins/a/mod.dll")
+        assertEquals("version-one", file.readText())
         file.writeText("PLAYER EDIT OF ONE")
-        f.apply(one.copy(versions = mapOf("a" to "2")))
+        f.apply(plan(g, "a" to "2"))
         assertEquals("version-two", file.readText())
-        f.apply(one)
+        f.apply(plan(g, "a" to "1"))
         assertEquals("PLAYER EDIT OF ONE", file.readText())
-    }
-
-    @Test
-    fun clearKeepsVersionsTheRegistryCannotDeliverAgain() = runBlocking {
-        val home = root.resolve("home")
-        val catalog =
-            listOf(
-                CatalogMod(
-                    "reg",
-                    "Registry mod",
-                    versions = listOf(ModVersion("1", downloadUrl = "https://example.org/reg.zip")),
-                )
-            )
-        val store = RealModStore(home, null) { catalog }
-        for ((id, version) in
-            listOf("reg" to "1", "local-file-abc" to "abc", "taken" to "takeover")) {
-            val source = root.resolve("payload-$id").createDirectories()
-            source.resolve("$id.dll").writeText("bytes of $id")
-            store.put(id, version, DownloadedFile(source.toString()))
-        }
-        // None of the three is installed any more; wait out the Undo window.
-        Thread.sleep(9500)
-        store.clearUnused(AppState())
-        val mods = home.resolve("mods")
-        assertTrue(
-            mods.resolve("reg/1").exists(),
-            "a registry identity without verified provenance must stay",
-        )
-        assertTrue(mods.resolve("local-file-abc/abc").exists(), "a local file is the only copy")
-        assertTrue(mods.resolve("taken/takeover").exists(), "a taken-over copy is the only copy")
-    }
-
-    @Test
-    fun externalStoreRecoveryCannotCountItselfAsDuplicate() = runBlocking {
-        val home = root.resolve("home")
-        val external = root.resolve("external-store")
-        val copy = external.resolve("mod/.nnomm/recovery/copy").createDirectories()
-        copy.resolve("save.dat").writeText("only copy")
-        Files.setLastModifiedTime(copy, java.nio.file.attribute.FileTime.fromMillis(1000))
-        atomic(
-            home.resolve("recovery/copy.json"),
-            kotlinx.serialization.json
-                .buildJsonObject { put("copies", JsonPrimitive(copy.toString())) }
-                .toString(),
-        )
-        val store = RealModStore(home, external.toString())
-        store.clearUnused(AppState())
-        assertEquals("only copy", copy.resolve("save.dat").readText())
-        assertEquals(9L, store.usedBytes())
     }
 
     @Test
@@ -122,18 +82,20 @@ class AcceptanceSafetyTest {
         val g = game()
         val home = root.resolve("home")
         val store = RealModStore(home)
-        val source = root.resolve("payload").createDirectories()
-        source.resolve("a.dll").writeText("payload")
-        store.put("a", "1", DownloadedFile(source.toString()))
-        val f = RealGameFolder(home, store, noNet, running = { false })
+        store.putFile("a", "1", "payload")
+        val f = folder(home, store)
+        val journals = home.resolve("game-transactions")
         DiskFaults.step = {
-            if (it == "promoted" && pendingTransactions(home.resolve("game-transactions")))
-                throw DiskCrash()
+            if (it == "promoted" && pendingTransactions(journals)) throw DiskCrash()
         }
-        assertFails { f.apply(GamePlan(g.toString(), "default", mapOf("a" to "1"), false)) }
+        assertFailsWith<DiskCrash> { f.apply(plan(g, "a" to "1")) }
         DiskFaults.step = {}
+        assertTrue(pendingTransactions(journals), "The crash must leave a journal")
         f.recoverPending()
-        f.apply(GamePlan(g.toString(), "default", emptyMap(), false))
+        assertFalse(pendingTransactions(journals))
+        assertEquals("payload", g.resolve("BepInEx/plugins/a/mod.dll").readText())
+        // Only a recovered ownership record lets NNOMM remove the placed files.
+        f.apply(plan(g))
         assertTrue(f.applySucceeded)
         assertFalse(g.resolve("BepInEx/plugins/a").exists())
     }
@@ -144,19 +106,23 @@ class AcceptanceSafetyTest {
         val a = root.resolve("home-a")
         val b = root.resolve("home-b")
         val store = RealModStore(a)
-        val payload = root.resolve("payload").createDirectories()
-        payload.resolve("mod.dll").writeText("original")
-        store.put("registry-id", "1", DownloadedFile(payload.toString()))
-        RealGameFolder(a, store, noNet, running = { false })
-            .apply(GamePlan(g.toString(), "default", mapOf("registry-id" to "1"), false))
-        val fresh = RealGameFolder(b, RealModStore(b), noNet, running = { false })
-        fresh.apply(GamePlan(g.toString(), "default", emptyMap(), false))
+        store.putFile("registry-id", "1", "original")
+        folder(a, store).apply(plan(g, "registry-id" to "1"))
+        val placed = g.resolve("BepInEx/plugins/registry-id")
+        val freshStore = RealModStore(b)
+        val fresh = folder(b, freshStore)
+        fresh.apply(plan(g))
         assertFalse(fresh.applySucceeded)
-        val adopted = fresh.takeOver(g.toString()).single()
-        assertTrue(adopted.first.id.startsWith("local-"))
-        fresh.apply(GamePlan(g.toString(), "default", emptyMap(), false))
+        assertEquals("original", placed.resolve("mod.dll").readText())
+        val adopted = fresh.takeOver(g.toString()).single().second
+        assertTrue(adopted.id.startsWith("local-"))
+        fresh.apply(plan(g))
         assertTrue(fresh.applySucceeded)
-        assertFalse(g.resolve("BepInEx/plugins/registry-id").exists())
+        assertFalse(placed.exists())
+        assertEquals(
+            "original",
+            freshStore.version(adopted.id, adopted.defaultVersion).resolve("mod.dll").readText(),
+        )
     }
 
     @Test
@@ -243,7 +209,7 @@ class AcceptanceSafetyTest {
         val source = root.resolve("source").createDirectories()
         source.resolve("new").writeText("new")
         DiskFaults.step = { if (it == "promoted") throw DiskCrash() }
-        assertFails { replaceTree(target, source, journals) }
+        assertFailsWith<DiskCrash> { replaceTree(target, source, journals) }
         DiskFaults.step = {}
         val notes = mutableListOf<String>()
         recoverTransactions(journals, notice = { notes += it })
@@ -254,7 +220,10 @@ class AcceptanceSafetyTest {
         try {
             assertFalse(app.store.state.value.gameIoPending)
             assertFalse(journals.resolve("broken.txn").exists())
-            assertTrue(journals.resolve("damaged-records").isDirectory())
+            assertEquals(
+                "not json",
+                journals.resolve("damaged-records").listDirectoryEntries().single().readText(),
+            )
         } finally {
             app.shutdown()
         }

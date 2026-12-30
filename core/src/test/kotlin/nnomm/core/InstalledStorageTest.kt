@@ -57,6 +57,8 @@ class InstalledStorageTest {
                 ).associateBy { it.id },
             )
 
+            // The store sees every payload, so the smaller totals below come from the references.
+            assertEquals(331L, store.usedBytes())
             assertEquals(mapOf("parent" to 18L, "child" to 13L), store.installedBytesByMod(state))
             assertEquals(31L, store.installedBytes(state))
         } finally {
