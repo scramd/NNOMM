@@ -217,7 +217,9 @@ internal suspend fun AppStore.agentBatch(
                 }
                 val on = if (id in switches) id in batch.enable else current.on
                 installed[id] =
-                    mod.copy(profiles = mod.profiles + (profileId to ProfileMod(on, version)))
+                    mod.copy(
+                        profiles = mod.profiles + (profileId to current.copy(on = on, version = version))
+                    )
             }
             val next = before.copy(installed = installed, catalog = before.catalog + local)
             val active = gamePlan(next).versions

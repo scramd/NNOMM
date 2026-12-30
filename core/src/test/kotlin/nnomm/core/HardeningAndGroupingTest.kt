@@ -9,6 +9,8 @@ import java.time.format.DateTimeFormatter
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.*
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import nnomm.core.io.real.*
 import nnomm.core.model.*
@@ -20,7 +22,7 @@ class HardeningAndGroupingTest {
         val now = 1_700_000_000_000L
         assertEquals(12_000L, parseRetryAfterMillis("12", now))
         assertEquals(1_000L, parseRetryAfterMillis("0", now))
-        assertEquals(120_000L, parseRetryAfterMillis("9999", now))
+        assertEquals(MAX_RETRY_AFTER_CACHE_MILLIS, parseRetryAfterMillis("99999", now))
         assertNull(parseRetryAfterMillis("not-a-date", now))
         assertNull(parseRetryAfterMillis(null, now))
 
@@ -32,17 +34,19 @@ class HardeningAndGroupingTest {
     }
 
     @Test
-    fun realMetaSourceRetriesOn429WithSharedCooldownAndParsesLastModified() = runBlocking {
+    fun realMetaSourceSharesHostCooldownAndCaches404() = runBlocking {
         val home = Files.createTempDirectory("nnomm-meta-retry-")
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        val attempts = AtomicInteger(0)
+        val modAttempts = AtomicInteger(0)
+        val mod2Attempts = AtomicInteger(0)
+        val goneAttempts = AtomicInteger(0)
         val client =
             io.ktor.client.HttpClient(io.ktor.client.engine.okhttp.OkHttp) {
                 expectSuccess = true
             }
         try {
             server.createContext("/mod.zip") { ex ->
-                val count = attempts.incrementAndGet()
+                val count = modAttempts.incrementAndGet()
                 if (count == 1) {
                     ex.responseHeaders.add("Retry-After", "3")
                     ex.sendResponseHeaders(429, -1)
@@ -53,14 +57,26 @@ class HardeningAndGroupingTest {
                 }
                 ex.close()
             }
+            server.createContext("/mod2.zip") { ex ->
+                val count = mod2Attempts.incrementAndGet()
+                if (count == 1) {
+                    ex.responseHeaders.add("Retry-After", "5")
+                    ex.sendResponseHeaders(429, -1)
+                } else {
+                    ex.responseHeaders.add("Content-Length", "8192")
+                    ex.sendResponseHeaders(200, -1)
+                }
+                ex.close()
+            }
             server.createContext("/gone.zip") { ex ->
+                goneAttempts.incrementAndGet()
                 ex.sendResponseHeaders(404, -1)
                 ex.close()
             }
             server.start()
             val port = server.address.port
             val clock = AtomicLong(1_700_000_000_000L)
-            val waited = mutableListOf<Long>()
+            val waited = java.util.Collections.synchronizedList(mutableListOf<Long>())
             val source =
                 RealMetaSource(
                     client = client,
@@ -72,21 +88,33 @@ class HardeningAndGroupingTest {
                     },
                     validateUrl = { it },
                 )
-            val mod = CatalogMod("alpha", "Alpha")
-            val version =
-                ModVersion("1.0.0", downloadUrl = "http://127.0.0.1:$port/mod.zip")
-            val meta = source.metadata(mod, version)
-            assertEquals(2, attempts.get())
-            assertEquals(listOf(3_000L), waited)
-            assertEquals(4L, meta.sizeKb)
-            assertNotNull(meta.dateMillis)
+            val mod1 = CatalogMod("alpha", "Alpha")
+            val ver1 = ModVersion("1.0.0", downloadUrl = "http://127.0.0.1:$port/mod.zip")
+            val mod2 = CatalogMod("beta", "Beta")
+            val ver2 = ModVersion("1.0.0", downloadUrl = "http://127.0.0.1:$port/mod2.zip")
 
-            // 404 is cached negatively without hammering the server on immediate repeat.
+            val (meta1, meta2) =
+                listOf(
+                        async { source.metadata(mod1, ver1) },
+                        async { source.metadata(mod2, ver2) },
+                    )
+                    .awaitAll()
+
+            assertEquals(2, modAttempts.get())
+            assertEquals(2, mod2Attempts.get())
+            assertEquals(4L, meta1.sizeKb)
+            assertNotNull(meta1.dateMillis)
+            assertEquals(8L, meta2.sizeKb)
+            assertTrue(waited.sum() >= 5_000L, "Expected shared host cooldown wait >= 5000ms, got $waited")
+
+            // 404 is cached negatively: a second metadata call does not hit the server again.
             val goneMod = CatalogMod("gone", "Gone")
             val goneVer = ModVersion("1.0.0", downloadUrl = "http://127.0.0.1:$port/gone.zip")
-            val goneMeta = source.metadata(goneMod, goneVer)
-            assertNull(goneMeta.sizeKb)
-            assertNull(goneMeta.dateMillis)
+            val firstGone = source.metadata(goneMod, goneVer)
+            val secondGone = source.metadata(goneMod, goneVer)
+            assertNull(firstGone.sizeKb)
+            assertNull(secondGone.sizeKb)
+            assertEquals(1, goneAttempts.get())
             source.shutdown()
         } finally {
             client.close()

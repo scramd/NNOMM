@@ -391,7 +391,7 @@ fun ModPanel(ref: PanelRef) {
                                                     newerVersion(state, mod.id)?.let {
                                                         "${it.version} is available. Skipped by Update all."
                                                     } ?: "Skipped by Update all and automatic updates"
-                                                else "Stay on $version when updating other mods",
+                                                else "Update all will skip this mod",
                                                 color = c.text3,
                                                 size = 11.5f,
                                             )

@@ -219,6 +219,7 @@ data class Download(
     val quiet: Boolean = false,
     val withDependencies: List<String> = emptyList(),
     val error: String? = null,
+    val pinned: Boolean? = null,
 ) {
     val status: DownloadStatus
         get() =

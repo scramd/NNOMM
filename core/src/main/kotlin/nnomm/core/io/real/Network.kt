@@ -165,6 +165,9 @@ private data class CachedMeta(
     val retryAfter: Long = 0,
 )
 
+internal const val MAX_RETRY_AFTER_CACHE_MILLIS = 3_600_000L
+internal const val MAX_INLINE_RETRY_SLEEP_MILLIS = 30_000L
+
 internal fun parseRetryAfterMillis(header: String?, nowMillis: Long): Long? {
     val raw = header?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     val seconds = raw.toLongOrNull()
@@ -177,7 +180,7 @@ internal fun parseRetryAfterMillis(header: String?, nowMillis: Long): Long? {
                         .toEpochMilli() - nowMillis
                 }
                 .getOrNull() ?: return null
-    return millis.coerceIn(1_000L, 120_000L)
+    return millis.coerceIn(1_000L, MAX_RETRY_AFTER_CACHE_MILLIS)
 }
 
 class RealMetaSource(
@@ -196,10 +199,23 @@ class RealMetaSource(
     private val mutex = Mutex()
     private val slots = Semaphore(3)
     private val keys = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
-    private val rateLimitUntilMillis = java.util.concurrent.atomic.AtomicLong(0L)
+    private val hostCooldowns =
+        java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicLong>()
     private var cache: Map<String, CachedMeta>? = null
     private val cacheScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var flushJob: Job? = null
+
+    private fun hostKey(url: String): String =
+        runCatching { java.net.URI(url).host?.lowercase() }.getOrNull().orEmpty()
+
+    private suspend fun awaitHostCooldown(host: String) {
+        val untilRef = hostCooldowns[host] ?: return
+        while (true) {
+            val wait = untilRef.get() - nowMillis()
+            if (wait <= 0L) return
+            delayFn(wait)
+        }
+    }
 
     suspend fun flush() {
         mutex.withLock {
@@ -230,17 +246,19 @@ class RealMetaSource(
                         ?.let {
                             return@withLock VersionMetadata(it.sizeKb, it.dateMillis)
                         }
+                    val rawUrl = requireNotNull(version.downloadUrl)
+                    val host = hostKey(rawUrl)
                     var value: CachedMeta? = null
                     for (attempt in 0..maxRateLimitRetries) {
-                        val pendingWait = rateLimitUntilMillis.get() - nowMillis()
-                        if (pendingWait > 0L) delayFn(pendingWait)
+                        awaitHostCooldown(host)
                         value =
                             try {
                                 slots.withPermit {
-                                    val slotWait = rateLimitUntilMillis.get() - nowMillis()
-                                    if (slotWait > 0L) delayFn(slotWait)
-                                    val response =
-                                        client.head(validateUrl(requireNotNull(version.downloadUrl)))
+                                    // Recheck without sleeping inside the semaphore if another
+                                    // caller extended the host cooldown while we queued for a slot.
+                                    val until = hostCooldowns[host]?.get() ?: 0L
+                                    if (until > nowMillis()) return@withPermit null
+                                    val response = client.head(validateUrl(rawUrl))
                                     CachedMeta(
                                         response.headers["Content-Length"]?.toLongOrNull()?.let {
                                             (it + 1023) / 1024
@@ -266,15 +284,34 @@ class RealMetaSource(
                                     429,
                                     503 -> {
                                         val now = nowMillis()
-                                        val waitMs =
+                                        val parsed =
                                             parseRetryAfterMillis(
                                                 e.response.headers["Retry-After"],
                                                 now,
-                                            ) ?: 5_000L
-                                        val until = now + waitMs
-                                        rateLimitUntilMillis.updateAndGet { maxOf(it, until) }
-                                        if (attempt < maxRateLimitRetries) null
-                                        else CachedMeta(retryAfter = until)
+                                            )
+                                        if (parsed != null) {
+                                            val until = now + parsed
+                                            hostCooldowns
+                                                .computeIfAbsent(host) {
+                                                    java.util.concurrent.atomic.AtomicLong(0L)
+                                                }
+                                                .updateAndGet { maxOf(it, until) }
+                                            if (
+                                                attempt < maxRateLimitRetries &&
+                                                    parsed <= MAX_INLINE_RETRY_SLEEP_MILLIS
+                                            )
+                                                null
+                                            else CachedMeta(retryAfter = until)
+                                        } else {
+                                            if (status == 429) {
+                                                hostCooldowns
+                                                    .computeIfAbsent(host) {
+                                                        java.util.concurrent.atomic.AtomicLong(0L)
+                                                    }
+                                                    .updateAndGet { maxOf(it, now + 5_000L) }
+                                            }
+                                            CachedMeta(retryAfter = now + 300_000L)
+                                        }
                                     }
                                     404,
                                     410 -> CachedMeta(retryAfter = nowMillis() + 86_400_000L)

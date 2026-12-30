@@ -298,6 +298,26 @@ class LinuxSupportTest {
                 RunBepInExScript.read(adoptedGame.resolve("run_bepinex.sh").readBytes())
                     .explicitlyDisabled
             )
+
+            // Switching a game folder from Windows/Proton BepInEx to native Linux marks the loader
+            // incomplete until native Linux bootstrap files (libdoorstop.so, run_bepinex.sh) exist.
+            val switchedGame = root.resolve("switched-game").createDirectories()
+            switchedGame.resolve("NuclearOption.x86_64").writeText("")
+            switchedGame.resolve("BepInEx/core").createDirectories()
+            switchedGame
+                .resolve("BepInEx/core/BepInEx.dll")
+                .writeBytes("5.4.23.4".toByteArray(Charsets.UTF_16LE))
+            switchedGame.resolve("winhttp.dll").writeText("old proton proxy")
+            switchedGame.resolve("doorstop_config.ini").writeText("[General]\nenabled=true\n")
+            val switchedInfo = folder.inspect(switchedGame.toString())
+            assertEquals(GamePlatform.LINUX_NATIVE, switchedInfo.platform)
+            assertTrue(switchedInfo.loaderPresent)
+            assertFalse(switchedInfo.loaderComplete)
+            assertTrue(switchedInfo.loaderResumeAllowed)
+            folder.installLoader(switchedGame.toString())
+            assertTrue(switchedGame.resolve("libdoorstop.so").isRegularFile())
+            assertTrue(switchedGame.resolve("run_bepinex.sh").isRegularFile())
+            assertTrue(folder.inspect(switchedGame.toString()).loaderComplete)
         } finally {
             scope.cancel()
             root.toFile().deleteRecursively()

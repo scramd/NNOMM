@@ -12,6 +12,9 @@ import androidx.compose.ui.*
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.*
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import nnomm.core.rules.LibraryModGroup
 import nnomm.ui.LocalApp
@@ -90,7 +93,10 @@ internal fun LibraryTable(
                             label = group.label,
                             count = group.ids.size,
                             collapsed = collapsed,
-                            onClick = { onToggleGroup(group.key) },
+                            onClick = {
+                                focus.requestFocus()
+                                onToggleGroup(group.key)
+                            },
                         )
                     }
                     if (!collapsed) {
@@ -124,7 +130,14 @@ private fun GroupHeaderRow(
     onClick: () -> Unit,
 ) {
     val c = LocalNnTheme.current.colors
-    control(Modifier.fillMaxWidth(), onClick = onClick) { modifier, _, _ ->
+    val stateLabel = if (collapsed) "Collapsed" else "Expanded"
+    control(
+        Modifier.fillMaxWidth().semantics(mergeDescendants = true) {
+            contentDescription = "$label, $count ${if (count == 1) "mod" else "mods"}"
+            stateDescription = stateLabel
+        },
+        onClick = onClick,
+    ) { modifier, _, _ ->
         Row(
             modifier
                 .fillMaxWidth()

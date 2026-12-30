@@ -24,7 +24,7 @@ internal fun loaderFailureHelp(error: Throwable): String {
                 }
         } -> "Free some space on the game and storage drives, then try again."
         causes.any { it is nnomm.core.io.DoorstopSettingsFailure } ->
-            "Close programs that use doorstop_config.ini, check that NNOMM can read and change it, then try again."
+            "Close programs that use doorstop_config.ini or run_bepinex.sh, check that NNOMM can read and change it, then try again."
         causes.any {
             it is java.nio.file.AccessDeniedException ||
                 it is java.nio.file.FileSystemException &&

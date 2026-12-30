@@ -230,13 +230,19 @@ class RealGameFolder(
             // A pending install or repair expects its own files too, even before the
             // archive list is written. Completeness stays physical: present files count.
             val pending = pendingLoader(game)
+            val platformBootstrapPresent =
+                if (platform == GamePlatform.LINUX_NATIVE)
+                    safe(game, "libdoorstop.so").isRegularFile() &&
+                        safe(game, "run_bepinex.sh").isRegularFile()
+                else safe(game, "winhttp.dll").isRegularFile()
             val complete =
-                (hashes.isEmpty() || archive.all { safe(game, it).isRegularFile() }) &&
+                (!present || platformBootstrapPresent) &&
+                    (hashes.isEmpty() || archive.all { safe(game, it).isRegularFile() }) &&
                     (pending?.archiveFiles.orEmpty() + pending?.hashes.orEmpty().keys).all {
                         safe(game, it).isRegularFile()
                     }
             val resumeAllowed =
-                hashes.isNotEmpty() &&
+                (hashes.isNotEmpty() || (present && !platformBootstrapPresent)) &&
                     loaderVersion == "5.4.23.4" &&
                     changedLoaderBinaries(game).isEmpty() &&
                     hashes.filterKeys(::isLoaderBinary).all { (name, hash) ->
@@ -1886,6 +1892,20 @@ class RealGameFolder(
                         finishLoaderOwnership(game, requireAll = true)?.let { throw it }
                         if (platform == GamePlatform.LINUX_NATIVE)
                             ensureExecutable(safe(game, "run_bepinex.sh"))
+                        if (
+                            !repair &&
+                                System.getProperty("os.name").startsWith("Linux", true) &&
+                                replacements.isNotEmpty()
+                        ) {
+                            if (platform == GamePlatform.LINUX_NATIVE)
+                                notice(
+                                    "Mod loader installed. For mods on native Linux, set ./run_bepinex.sh %command% in this game's Steam launch options."
+                                )
+                            else
+                                notice(
+                                    "Mod loader installed. For mods under Proton, set WINEDLLOVERRIDES=\"winhttp.dll=n,b\" %command% in this game's Steam launch options."
+                                )
+                        }
                         if (replacedDoorstop)
                             notice(
                                 "Replaced the damaged mod loader settings with the shipped defaults. Your previous $configName was kept in recovery in the game folder (.nnomm/recovery)."
